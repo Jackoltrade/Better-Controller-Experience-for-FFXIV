@@ -7,12 +7,12 @@ For official main-repository review, see [Official Dalamud listing](OFFICIAL-LIS
 ## Before a release
 
 1. Finish the [QA checks](QA-REPORT.md), including an in-game load/unload and focus/reconnect smoke test on the intended client build. Record what was actually tested; a native-mixer fixture does not establish compatibility with a different game patch.
-2. Update version in the project, `Plugin.cs`'s assembly attribute and `DualSenseLighting.json`. They must agree. Version `0.20.1.0` uses tag `v0.20.1`.
+2. Update version in the project, `Plugin.cs`'s assembly attribute and `DualSenseLighting.json`. They must agree. Version `0.21.0.0` uses tag `v0.21.0`.
 3. Add Afdian/Ko-fi profile URLs to `Core/PluginInfo.cs` when the maintainer supplies them. Empty URLs intentionally keep those buttons disabled; do not invent profiles. Test each real destination when adding it.
 4. Confirm source and all third-party licenses are included in the repository. Do not add `work/`, user configuration, diagnostic traces, native research binaries or private screenshots to a release.
 5. Use matching **Dalamud API 15** libraries and .NET 10 SDK. The CI default is Dalamud's official staging ZIP; override `DALAMUD_DOWNLOAD_URL` or the manual workflow input if that feed has moved to another API. The metadata verifier rejects API mismatches.
 
-The checked-in JSON is the standard packager's metadata source. DalamudPackager generates the official manifest and ZIP; our public packager verifies those exact files before adding CN/JP installer metadata and READMEs. The generated official output is not overwritten. Development installs read the separate `artifacts/plugin/DualSenseLighting.json`: the build adds the source `DescriptionLoc` and `PunchlineLoc` to that companion so XIVLauncherCN can display Chinese. Public packaging reads the untouched generated manifest under `artifacts/plugin/DualSenseLighting/`, independent of development metadata.
+The checked-in JSON is the standard packager's metadata source. DalamudPackager generates the official manifest and ZIP. Our public packager verifies those files under `artifacts/plugin/DualSenseLighting/` before adding CN/JP installer metadata and READMEs. The build also puts a companion manifest beside each staged DLL with `DescriptionLoc` and `PunchlineLoc` for XIVLauncherCN.
 
 ## Build locally
 
@@ -20,7 +20,7 @@ The checked-in JSON is the standard packager's metadata source. DalamudPackager 
 ./tools/build.ps1 -DalamudLibPath 'C:\path\to\Dalamud' -LockedRestore
 dotnet ./artifacts/checks/LightingChecks.dll --benchmark
 python -m unittest discover -s tests -p "test_*.py" -v
-python tools/package-release.py --tag v0.20.1
+python tools/package-release.py --tag v0.21.0
 ```
 
 On WSL, `python3 tools/build-wsl.py --locked-restore` runs the same Windows .NET 10 SDK build and verification. Pass `--dotnet-path /mnt/c/path/to/sdk/dotnet.exe` for a portable SDK. The offline Roslyn fallback is no longer used.
@@ -44,11 +44,16 @@ recording and framework timing, explicitly run:
 ./tools/build.ps1 -DalamudLibPath 'C:\path\to\Dalamud' -LockedRestore -Development
 ```
 
-Load `artifacts/dev-plugin/DualSenseLighting.dll` through Dalamud's development
-flow. This separate optimized build includes diagnostics but still checks `IsDev`
-before exposing them. Its output and intermediate directories are separate from
-production, and it produces no installer ZIP. Public packaging rejects a build
-unless its verified metadata declares `DiagnosticsEnabled: false`.
+In `/xlsettings` → **Experimental** → **Dev Plugin Locations**, point your
+development entry to `artifacts/dev-plugin/DualSenseLighting.dll`. Replace any
+older entry for `artifacts/plugin/DualSenseLighting.dll`, then enable the plugin
+in `/xlplugins` → **Dev Tools**. Open `/bcef` to see **Diagnostics**, or use
+`/bcef trace` to record. The companion `build-verification.json` identifies this
+DLL with `DiagnosticsEnabled: true`.
+
+The development build uses separate output and intermediate directories and
+produces no installer ZIP. Public packaging requires verified metadata with
+`DiagnosticsEnabled: false`.
 
 The public packaging tool requires that exact standard ZIP and sidecars, an optimized x64 DLL and matching identity, version, API level, source and SHA-256 proof. It writes:
 

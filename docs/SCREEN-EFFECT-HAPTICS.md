@@ -10,7 +10,10 @@ Bluetooth/XInput basic rumble.
 Screen effects and Footstep amplification are siblings of the Combat group.
 Turning combat off leaves them available; turning the haptics master off pauses
 all added vibration and keeps every category's saved choices. Screen effects
-pause in PvP, during zone transitions, without a character, and in the background.
+work in PvE and PvP. To set a different strength or turn them off in PvP, enable
+**Use different settings in PvP** under **Haptics**, then open the **PvP Haptics** tab. Screen effects
+pause during zone transitions,
+without a character, and in the background.
 
 The screen signal is centered, with no plugin distance fade, directional
 panning, listener requirement or dependency on SFX strength. USB native haptics

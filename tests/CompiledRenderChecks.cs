@@ -12,17 +12,16 @@ using System.Runtime.InteropServices;
 internal static unsafe class CompiledRenderChecks
 {
     private const BindingFlags All = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
-    private static int originalCalls, originalResult, sampleCount;
+    private static int originalCalls, sampleCount;
     private static bool invalidPcm;
     private static nint originalVoice, originalScratch;
 
     [UnmanagedCallersOnly]
-    private static int Original(nint voice, float* scratch)
+    private static void Original(nint voice, float* scratch)
     {
         originalCalls++; originalVoice = voice; originalScratch = (nint)scratch;
         for (var index = 0; index < sampleCount; index++) scratch[index] = .1f;
         if (invalidPcm) scratch[sampleCount - 1] = float.NaN;
-        return originalResult;
     }
 
     private static object?[] Arguments(MethodBase method, params (string Name, object? Value)[] values) =>
@@ -58,26 +57,110 @@ internal static unsafe class CompiledRenderChecks
 
     internal static void Run(Action<bool, string> check, Assembly plugin)
     {
+        var bindings = Assembly.Load(plugin.GetReferencedAssemblies().Single(reference => reference.Name == "FFXIVClientStructs"));
+        var native = bindings.GetType("FFXIVClientStructs.SQEX.Sd.Driver.Core.CoreSourceVoice", true)!.GetMethod("Render", All)!;
+        var hook = plugin.GetType("DualSenseLighting.Windows.SfxAudioCapture+RenderDelegate", true)!.GetMethod("Invoke")!;
+        check(hook.ReturnType == typeof(void) && hook.ReturnType == native.ReturnType &&
+            native.GetParameters().Length == 1 && hook.GetParameters().Length == 2 &&
+            hook.GetParameters()[1].ParameterType == native.GetParameters()[0].ParameterType,
+            "Compiled source-voice render hook disagrees with the installed client binding");
+        CheckProfileTransition(check, plugin);
         foreach (var format in new uint[] { 0, 1 })
         foreach (var scenario in new (string Name, byte Bus, uint Flags, bool Player, bool Lighting,
-            bool Screen, bool Owned, bool Invalid, int Result, float Light, float Rumble, bool NullVoice)[]
+            bool Screen, bool Owned, bool Invalid, float Light, float Rumble, bool NullVoice)[]
         {
-            ("screen only", 2, 0, false, false, true, false, false, 0, 0, 0, true),
-            ("player feedback and lighting", 2, 0, true, true, false, true, false, 0, .1f, .4f, false),
-            ("unrelated bus", 7, 0, true, true, false, true, false, 0, 0, 0, false),
-            ("native haptic flag retains player lighting", 2, 2, true, true, false, true, false, 0, .1f, 0, false),
-            ("invalid final PCM sample", 2, 0, true, true, false, true, true, 0, 0, 0, false),
-            ("nonzero original result retains lighting", 2, 0, true, true, false, true, false, 7, .1f, 0, false),
-            ("unowned player-only lighting", 2, 0, true, true, false, false, false, 0, 0, 0, false),
+            ("screen only", 2, 0, false, false, true, false, false, 0, 0, true),
+            ("player feedback and lighting", 2, 0, true, true, false, true, false, .1f, .4f, false),
+            ("unrelated bus", 7, 0, true, true, false, true, false, 0, 0, false),
+            ("native haptic flag retains player lighting", 2, 2, true, true, false, true, false, .1f, 0, false),
+            ("invalid final PCM sample", 2, 0, true, true, false, true, true, 0, 0, false),
+            ("unowned player-only lighting", 2, 0, true, true, false, false, false, 0, 0, false),
         })
             CheckCase(check, plugin, format, scenario.Name, scenario.Bus, scenario.Flags, scenario.Player,
-                scenario.Lighting, scenario.Screen, scenario.Owned, scenario.Invalid, scenario.Result,
+                scenario.Lighting, scenario.Screen, scenario.Owned, scenario.Invalid,
                 scenario.Light, scenario.Rumble, scenario.NullVoice);
+    }
+
+    private static void CheckProfileTransition(Action<bool, string> check, Assembly plugin)
+    {
+        Type T(string name) => plugin.GetType("DualSenseLighting." + name, true)!;
+        var config = Activator.CreateInstance(T("Configuration"))!;
+        Call(config, "CompleteSetup", true, true);
+        config.GetType().GetProperty("HapticDistanceFalloff")!.SetValue(config, false);
+        config.GetType().GetProperty("UsePvpHaptics")!.SetValue(config, true);
+        var pvp = Call(config, "CreatePvpHaptics")!;
+        pvp.GetType().GetProperty("HapticEnabled")!.SetValue(pvp, false);
+        config.GetType().GetProperty("PvpHaptics")!.SetValue(config, pvp);
+        var owner = RuntimeHelpers.GetUninitializedObject(T("Plugin"));
+        Set(owner, "configuration", config);
+        Set(owner, "hapticSettings", Call(config, "HapticsSnapshot", true, false));
+        Call(owner, "ApplyHapticSettings", false, false);
+        object Requested() => owner.GetType().GetField("hapticSettings", All)!.GetValue(owner)!;
+        var ordinary = Requested();
+
+        var constructor = T("Windows.NativeHapticOutput").GetConstructors().Single();
+        var output = constructor.Invoke(new object[] {
+            Pointer.Box(null, constructor.GetParameters()[0].ParameterType), (nint)0, (nint)0, (nint)0 });
+        void Configure(object preferences, bool rumble = true) =>
+            Call(output, "Configure", preferences, true, true, true, rumble, false, false);
+        object Frame()
+        {
+            var prepare = output.GetType().GetMethod("Prepare", All)!;
+            return prepare.Invoke(output, Arguments(prepare,
+                ("voice", Pointer.Box(null, prepare.GetParameters()[0].ParameterType)), ("owned", true),
+                ("bus", (byte)2), ("flags", 0u)))!;
+        }
+        var mix = output.GetType().GetMethod("Mix", All)!;
+        var samples = stackalloc float[4] { .5f, .5f, .5f, .5f };
+        var block = Pointer.Box(samples, mix.GetParameters()[1].ParameterType);
+        float Peak() => (float)Call(Property(output, "RumbleSignal"), "TakePeak")!;
+
+        Configure(ordinary, rumble: false);
+        Call(output, "RequestEnableCue");
+        check((bool)Property(output, "HasEnableCue"), "The outgoing profile never armed its native enable cue");
+        Call(owner, "RequestRumbleTest", 2);
+        Configure(ordinary);
+        var prepared = Frame();
+        check((bool)Property(prepared, "HasOutput") && mix.Invoke(output, new object[] { prepared, block, 4, 0u }) is float &&
+            Peak() > 0, "The outgoing profile did not drive the transition fixture");
+        var screen = Property(output, "ScreenSettings");
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        var kind = T("Core.ScreenEffectKind");
+        var sample = Activator.CreateInstance(T("Core.ScreenEffectSample"), Enum.ToObject(kind, 1), .8f, now, Enum.ToObject(kind, 0), 0L)!;
+        Call(output, "SetScreenEffects", sample, screen);
+        check((float)Call(output, "ScreenEffectLevel", now)! > 0, "The outgoing profile did not publish a screen sample");
+
+        Call(owner, "ApplyHapticSettings", true, false);
+        var disabled = Requested();
+        Configure(ordinary); // A worker that read the outgoing profile before the switch.
+        check(!(bool)Property(disabled, "NeedsAudio") && !(bool)Property(output, "Active") &&
+            !(bool)Property(Frame(), "HasOutput") &&
+            mix.Invoke(output, new object[] { prepared, block, 4, 0u }) == null && Peak() == 0 &&
+            (float)Call(output, "ScreenEffectLevel", now)! == 0,
+            "A new or in-flight haptic block escaped between profile retirement and worker configuration");
+        var incomingProfile = Property(disabled, "Profile");
+        check((int)Call(incomingProfile, "TakeRumbleTest")! == 0,
+            "A pending rumble test moved to the incoming profile");
+
+        Configure(disabled);
+        Call(owner, "ApplyHapticSettings", false, false);
+        var resumed = Requested();
+        Configure(resumed);
+        Configure(ordinary);
+        var fresh = Frame();
+        check((bool)Property(fresh, "HasOutput") &&
+            mix.Invoke(output, new object[] { prepared, block, 4, 0u }) == null && Peak() == 0 &&
+            mix.Invoke(output, new object[] { fresh, block, 4, 0u }) is float && Peak() > 0,
+            "Returning to PvE inherited an old frame or failed to resume ordinary haptics");
+        Call(output, "SetScreenEffects", sample, Property(output, "ScreenSettings"));
+        Call(output, "SetScreenEffects", sample, screen);
+        check((float)Call(output, "ScreenEffectLevel", now)! > 0,
+            "A stale screen frame interrupted the incoming profile's feedback");
     }
 
     private static void CheckCase(Action<bool, string> check, Assembly plugin, uint format, string name,
         byte bus, uint flags, bool player, bool lightingActive, bool screen, bool owned, bool invalid,
-        int result, float expectedLight, float expectedRumble, bool nullVoice)
+        float expectedLight, float expectedRumble, bool nullVoice)
     {
         Type T(string name) => plugin.GetType("DualSenseLighting." + name, true)!;
         var allocations = new List<nint>();
@@ -140,20 +223,20 @@ internal static unsafe class CompiledRenderChecks
             SetPointer(capture, "frames", layout); SetPointer(capture, "channels", layout + 4); SetPointer(capture, "spatialAudio", layout + 8);
             var hook = typeof(HookOriginalLifecycleChecks).GetMethod("DisposedHook", BindingFlags.Static | BindingFlags.NonPublic)!
                 .Invoke(null, new object[] { captureType.GetNestedType("RenderDelegate", BindingFlags.NonPublic)!,
-                    (nint)(delegate* unmanaged<nint, float*, int>)&Original });
+                    (nint)(delegate* unmanaged<nint, float*, void>)&Original });
             Set(capture, "render", hook);
             sampleCount = format == 1 ? 4096 : 2048;
             var pcm = Allocate(sampleCount * sizeof(float));
-            originalCalls = 0; originalResult = result; invalidPcm = invalid;
+            originalCalls = 0; invalidPcm = invalid;
             originalVoice = originalScratch = 0;
             var selectedVoice = nullVoice ? (nint)0 : voice;
             var render = captureType.GetMethod("Render", All)!;
-            var actual = render.Invoke(capture, new object[] {
+            render.Invoke(capture, new object[] {
                 Pointer.Box((void*)selectedVoice, render.GetParameters()[0].ParameterType),
                 Pointer.Box((void*)pcm, render.GetParameters()[1].ParameterType) });
             var label = name + " (format " + format + ")";
-            check((int)actual! == result && originalCalls == 1 && originalVoice == selectedVoice && originalScratch == pcm,
-                "Compiled Render changed original arguments, result or exactly-once playback: " + label);
+            check(originalCalls == 1 && originalVoice == selectedVoice && originalScratch == pcm,
+                "Compiled Render changed original arguments or exactly-once playback: " + label);
             var light = (float)Call(loudness, "TakePeak")!;
             var rumble = (float)Call(Property(output, "RumbleSignal"), "TakePeak")!;
             check(Math.Abs(light - expectedLight) < .000001f && Math.Abs(rumble - expectedRumble) < .000001f,

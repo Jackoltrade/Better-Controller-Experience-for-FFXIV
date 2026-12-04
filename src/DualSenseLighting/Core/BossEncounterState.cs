@@ -70,6 +70,7 @@ public sealed class BossEncounterState
     public int SelectRoster(Span<GameAudioLayout.EnemyActor> candidates, Span<GameAudioLayout.EnemyActor> selected)
     {
         var count = GameAudioLayout.SelectEnemyActors(candidates, selected);
+        if (!hasContext) return count;
         for (var i = 0; i < count; i++)
             if (selected[i].Kind == EnemySoundKind.Regular) RememberRegular(selected[i]);
         if (Active)

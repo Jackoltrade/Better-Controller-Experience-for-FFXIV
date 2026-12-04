@@ -24,7 +24,7 @@ using DualSenseLighting.Core;
 using DualSenseLighting.Windows;
 using DualSenseLighting.Ui;
 
-[assembly: System.Reflection.AssemblyVersion("0.20.1.0")]
+[assembly: System.Reflection.AssemblyVersion("0.21.0.0")]
 [assembly: System.Reflection.AssemblyTitle(PluginInfo.Name)]
 [assembly: System.Reflection.AssemblyProduct(PluginInfo.Name)]
 [assembly: System.Runtime.Versioning.SupportedOSPlatform("windows10.0")]
@@ -53,7 +53,6 @@ public sealed partial class Plugin : IDalamudPlugin
     private readonly RumbleSession bluetoothRumble;
     private int selectedHapticOutput = (int)HapticOutputMode.DualSense;
     private long observedBluetoothGeneration;
-    private int rumbleTestRequested;
     private bool BluetoothOutput => Volatile.Read(ref selectedHapticOutput) == (int)HapticOutputMode.Bluetooth;
     private bool UsesRegularRumble => BluetoothOutput || rumble.UsesRumble;
     private RumbleSession ActiveRumble => BluetoothOutput ? bluetoothRumble : rumble;
@@ -77,6 +76,8 @@ public sealed partial class Plugin : IDalamudPlugin
     private float sfxLevel, sfxRms;
     private LightingSettings settings;
     private HapticSettings hapticSettings;
+    private HapticPreferences activeHapticProfile;
+    private bool inPvp;
     private bool windowOpen;
     private bool setupReady;
     private readonly SettingsUi ui;
@@ -93,7 +94,6 @@ public sealed partial class Plugin : IDalamudPlugin
     private int measureUpdates;
     private readonly UpdateTiming updateTiming = new();
 #endif
-    private long hapticEnableCueDeadline;
     private GameAudioLayout.EnemyActor[] enemyActors;
     private GameAudioLayout.EnemyActor[] enemyCandidates;
     private readonly BossEncounterState bossEncounter = new();
@@ -129,13 +129,16 @@ public sealed partial class Plugin : IDalamudPlugin
         if (savedConfiguration == null) configuration.Enabled = configuration.HapticEnabled = false;
         saves = new ConfigurationSaveScheduler(() => pluginInterface.SavePluginConfig(configuration),
             error => log.Warning(error, "Configuration could not be saved; retrying in five seconds."));
+        if (configuration.MigratePvpHaptics()) saves.MarkDirty(clock.Elapsed.TotalSeconds);
 #if BCEF_DIAGNOSTICS
         recording = new DiagnosticRecordingCoordinator(pluginInterface.AssemblyLocation.DirectoryName!, TraceArchive.ScreenTimingPath, configuration, log,
             () => Volatile.Read(ref audioCapture), PluginVersion, clock);
 #endif
         setupReady = configuration.HasCompletedSetup;
+        inPvp = clientState.IsPvP;
         settings = configuration.Snapshot(requireSetup: true);
-        hapticSettings = configuration.HapticsSnapshot(requireSetup: true);
+        activeHapticProfile = configuration.HapticsFor(inPvp);
+        hapticSettings = configuration.HapticsSnapshot(requireSetup: true, inPvp: inPvp) with { Profile = new() };
         try
         {
             rumbleDevices = new XInputRumble(interop, Native.IsCurrentProcessForeground);
@@ -144,7 +147,7 @@ public sealed partial class Plugin : IDalamudPlugin
             bluetoothRumble = new RumbleSession(session, () => false);
             guard = new GameOutputGuard(interop, () => Volatile.Read(ref settings), () => clock.Elapsed.TotalSeconds,
                 () => Volatile.Read(ref sfxLevel), () => Volatile.Read(ref limitBreakState),
-                setupReady && (configuration.Enabled || configuration.HapticEnabled));
+                setupReady && (configuration.Enabled || configuration.AnyHapticsEnabled));
             ui = new SettingsUi(configuration, uiText, pluginInterface, textures, session, guard,
 #if BCEF_DIAGNOSTICS
                 recording,
@@ -158,7 +161,7 @@ public sealed partial class Plugin : IDalamudPlugin
                     Volatile.Read(ref measureUpdates) != 0, updateTiming,
 #endif
                     audioInitialization != null),
-                Changed, PublishSettings, Save, request => Interlocked.Exchange(ref rumbleTestRequested, request),
+                Changed, PublishSettings, Save, RequestRumbleTest,
                 () => { if (commandInfo != null) commandInfo.HelpMessage = uiText.Get("Configure lighting and haptics. Use /bcef help for feature commands."); }, ReportError
 #if BCEF_DIAGNOSTICS
                 , enabled => Volatile.Write(ref measureUpdates, enabled ? 1 : 0)
@@ -188,6 +191,7 @@ public sealed partial class Plugin : IDalamudPlugin
         try
         {
             using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(33));
+            HapticProfileSession? appliedRumbleProfile = null;
             do
             {
                 if (!Volatile.Read(ref setupReady)) continue;
@@ -196,8 +200,8 @@ public sealed partial class Plugin : IDalamudPlugin
                 var capture = Volatile.Read(ref audioCapture);
                 var foreground = Native.IsCurrentProcessForeground();
                 var requestedHaptics = Volatile.Read(ref hapticSettings);
-                if (!foreground || !requestedHaptics.NeedsAudio || Stopwatch.GetTimestamp() >= Interlocked.Read(ref hapticEnableCueDeadline))
-                    Interlocked.Exchange(ref hapticEnableCueDeadline, 0);
+                var profile = requestedHaptics.Profile;
+                if (!foreground || !requestedHaptics.NeedsAudio) profile?.SetEnableCueDeadline(0);
                 var output = capture?.Haptics;
                 session.Discover(snapshot.Enabled, (requestedHaptics.NeedsAudio || Volatile.Read(ref windowOpen)) &&
                     requestedHaptics.OutputMode != HapticOutputMode.XInput, seconds);
@@ -212,6 +216,14 @@ public sealed partial class Plugin : IDalamudPlugin
                 var previousRumbleSlot = ActiveRumble.Slot;
                 try
                 {
+                    if (!ReferenceEquals(appliedRumbleProfile, profile))
+                    {
+                        rumble.ResetProfile();
+                        bluetoothRumble.ResetProfile();
+                        rumbleDevices.SetProfile(profile);
+                        session.SetRumbleProfile(profile);
+                        appliedRumbleProfile = profile;
+                    }
                     if (BluetoothOutput)
                     {
                         rumble.Release();
@@ -234,20 +246,20 @@ public sealed partial class Plugin : IDalamudPlugin
                     UsesRegularRumble, BluetoothOutput,
                     nativeFootstepSupported: HapticOutputSelection.SupportsFootstepAmplification(
                         requestedHaptics.OutputMode, session.HasUsb, session.HasBluetooth));
-                var confirm = output?.CurrentSettings.NeedsAudio == true &&
-                    Interlocked.Exchange(ref hapticEnableCueDeadline, 0) > Stopwatch.GetTimestamp();
+                var current = output?.CurrentSettings;
+                var ready = current?.NeedsAudio == true && ReferenceEquals(current.Profile, profile);
+                var confirm = ready && profile?.TakeEnableCue(Stopwatch.GetTimestamp()) == true;
                 if (UsesRegularRumble && confirm) ActiveRumble.RequestConfirmation(seconds);
                 capture?.UpdateEnableCue(!UsesRegularRumble && confirm);
-                var testRequest = Interlocked.Exchange(ref rumbleTestRequested, 0);
-                if (testRequest != 0 && UsesRegularRumble && foreground &&
-                    output?.CurrentSettings.NeedsAudio == true)
+                var testRequest = profile?.TakeRumbleTest() ?? 0;
+                if (testRequest != 0 && UsesRegularRumble && foreground && ready)
                 {
                     ActiveRumble.RequestStrengthTest(seconds, testRequest == 2);
                     if (BluetoothOutput) session.StartStrengthTest(seconds);
                 }
-                if (output != null)
-                    ActiveRumble.Tick(output.RumbleSignal, output.CurrentSettings,
-                        foreground && output.CurrentSettings.NeedsAudio && !output.Faulted && capture?.Faulted == false, seconds,
+                if (output != null && current != null)
+                    ActiveRumble.Tick(output.RumbleSignal, current,
+                        foreground && ready && !output.Faulted && capture?.Faulted == false, seconds,
                         output.ScreenEffectLevel(Stopwatch.GetTimestamp()), BluetoothOutput
                             ? output.RumbleStereo.TakePeak() : null);
                 if (capture?.SetSource(snapshot.AudioSource) == true)
@@ -313,8 +325,9 @@ public sealed partial class Plugin : IDalamudPlugin
             Open();
             return;
         }
-        if (configuration.SetFeature(parsed.Feature, parsed.Switch)) Changed();
-        var enabled = configuration.IsFeatureEnabled(parsed.Feature);
+        if (configuration.SetFeature(parsed.Feature, parsed.Switch, inPvp)) Changed();
+        var enabled = configuration.IsFeatureEnabled(parsed.Feature, inPvp);
+        var preferences = configuration.HapticsFor(inPvp);
         var label = parsed.Feature switch
         {
             ControllerFeature.Lighting => "Custom lighting",
@@ -329,18 +342,19 @@ public sealed partial class Plugin : IDalamudPlugin
         chat.Print(PluginInfo.ChatPrefix + F("{0}: {1}", T(label), T(enabled ? "On" : "Off")));
         if (enabled && parsed.Feature is not (ControllerFeature.Lighting or ControllerFeature.Haptics))
         {
-            if (!configuration.HapticEnabled)
+            if (!preferences.HapticEnabled)
                 chat.Print(PluginInfo.ChatPrefix + T("Saved. Enable haptics to use this setting."));
             else if (parsed.Feature == ControllerFeature.Footsteps &&
-                !HapticOutputSelection.SupportsFootstepAmplification(configuration.HapticOutput, session.HasUsb, session.HasBluetooth))
+                !HapticOutputSelection.SupportsFootstepAmplification(preferences.HapticOutput, session.HasUsb, session.HasBluetooth))
                 chat.Print(PluginInfo.ChatPrefix + T("Connect a DualSense or DualSense Edge by USB and select Automatic or DualSense haptics."));
-            else if (parsed.Feature is not (ControllerFeature.CombatHaptics or ControllerFeature.Footsteps) && !configuration.CombatHaptics)
+            else if (parsed.Feature is not (ControllerFeature.CombatHaptics or ControllerFeature.Footsteps) &&
+                !configuration.IsFeatureEnabled(ControllerFeature.CombatHaptics, inPvp))
                 chat.Print(PluginInfo.ChatPrefix + T("Saved. Enable combat haptics to use this setting."));
             else if (parsed.Feature == ControllerFeature.FollowImpact)
             {
-                if (!configuration.CharacterHaptics)
+                if (!configuration.IsFeatureEnabled(ControllerFeature.PlayerSfx, inPvp))
                     chat.Print(PluginInfo.ChatPrefix + T("Saved. Enable Player SFX to use this setting."));
-                else if (!configuration.SpatialHaptics)
+                else if (!preferences.SpatialHaptics)
                     chat.Print(PluginInfo.ChatPrefix + T("Saved. Enable spatial haptics to use this setting."));
             }
         }
@@ -409,6 +423,8 @@ public sealed partial class Plugin : IDalamudPlugin
 #endif
         // Scanning a large executable must not block a game frame. The optional observer
         // remains inactive until its completed initialization is published to the worker.
+        var pvp = clientState.IsPvP;
+        if (inPvp != pvp) ApplyHapticSettings(pvp, playEnableCue: false);
         var snapshot = Volatile.Read(ref settings);
         var lbEnabled = snapshot.Enabled && snapshot.PlayerMode == PlayerIndicatorMode.LimitBreak;
         if (lbEnabled && limitBreakInitialization == null)
@@ -422,8 +438,9 @@ public sealed partial class Plugin : IDalamudPlugin
                 log.Warning(error, "Limit Break indicators are unavailable; other lighting remains available.");
             }
         }
-        var lb = limitBreakCapture?.Read(objects.LocalPlayer, clientState.TerritoryType, clientState.IsPvP,
-            clock.Elapsed.TotalSeconds, lbEnabled && Native.IsCurrentProcessForeground()) ?? LimitBreakState.Empty;
+        var foreground = Native.IsCurrentProcessForeground();
+        var lb = limitBreakCapture?.Read(objects.LocalPlayer, clientState.TerritoryType, pvp,
+            clock.Elapsed.TotalSeconds, lbEnabled && foreground) ?? LimitBreakState.Empty;
         Volatile.Write(ref limitBreakState, lb);
         if (audioInitialization == null && (snapshot.Enabled && LightingEffects.IsSfx(snapshot.Effect) || Volatile.Read(ref hapticSettings).NeedsAudio))
             audioInitialization = Task.Run(() => new SfxAudioCapture(interop, scanner, data, ActionTargetPosition
@@ -458,12 +475,12 @@ public sealed partial class Plugin : IDalamudPlugin
 #if BCEF_DIAGNOSTICS
             timing.Next(UpdateTiming.Phase.RosterArena);
 #endif
-            UpdateEnemyActors(capture, validPlayer, Native.IsCurrentProcessForeground());
+            UpdateEnemyActors(capture, validPlayer, foreground);
 #if BCEF_DIAGNOSTICS
             timing.Next(UpdateTiming.Phase.ScreenEffects);
 #endif
-            capture.UpdateScreenEffects(address != 0 && !clientState.IsPvP && !condition[ConditionFlag.BetweenAreas] &&
-                !condition[ConditionFlag.BetweenAreas51] && Native.IsCurrentProcessForeground(), clientState.TerritoryType, address);
+            capture.UpdateScreenEffects(foreground && address != 0 && !condition[ConditionFlag.BetweenAreas] &&
+                !condition[ConditionFlag.BetweenAreas51], clientState.TerritoryType, address);
 #if BCEF_DIAGNOSTICS
             timing.Next(UpdateTiming.Phase.RecordingSample);
 #endif
@@ -476,7 +493,7 @@ public sealed partial class Plugin : IDalamudPlugin
 #if BCEF_DIAGNOSTICS
             timing.Next(UpdateTiming.Phase.RosterArena);
 #endif
-            UpdateEnemyActors(null, (objects.LocalPlayer?.Address ?? 0) != 0, Native.IsCurrentProcessForeground());
+            UpdateEnemyActors(null, (objects.LocalPlayer?.Address ?? 0) != 0, foreground);
         }
 #if BCEF_DIAGNOSTICS
         timing.Next(UpdateTiming.Phase.SaveGuard);
@@ -509,9 +526,10 @@ public sealed partial class Plugin : IDalamudPlugin
         }
         var territory = clientState.TerritoryType;
         var haptics = Volatile.Read(ref hapticSettings);
-        var allowed = playerPresent && !clientState.IsPvP && !condition[ConditionFlag.BetweenAreas] &&
-            !condition[ConditionFlag.BetweenAreas51] && foreground &&
-            (haptics.EnemiesEnabled || haptics.HitReactions);
+        var pvp = clientState.IsPvP;
+        var allowed = playerPresent && foreground &&
+            (pvp ? haptics.RegularEnemyEnabled && capture?.EnemySkillsReady == true : haptics.EnemiesEnabled || haptics.HitReactions) &&
+            !condition[ConditionFlag.BetweenAreas] && !condition[ConditionFlag.BetweenAreas51];
         if (enemyTerritory != territory)
         {
             enemyTerritory = territory;
@@ -525,7 +543,7 @@ public sealed partial class Plugin : IDalamudPlugin
         }
         var localPlayer = objects.LocalPlayer;
         var playerInCombat = localPlayer != null && (localPlayer.StatusFlags & StatusFlags.InCombat) != 0;
-        if (enemyDuty == 0 && (capture == null || !allowed
+        if ((pvp || enemyDuty == 0) && (capture == null || !allowed
 #if BCEF_DIAGNOSTICS
             && !recording.Active
 #endif
@@ -542,26 +560,34 @@ public sealed partial class Plugin : IDalamudPlugin
         var playerSourceCount = 0;
         var count = 0;
         var bossInCombat = false;
-        if (playerPresent && !clientState.IsPvP)
+        if (playerPresent)
             for (var index = 0; index < objects.Length; index++)
             {
-                if (objects[index] is not ICharacter actor ||
-                    actor.Address == 0 || actor.EntityId is 0 or 0xE0000000) continue;
-                if (actor is Dalamud.Game.ClientState.Objects.SubKinds.IPlayerCharacter || actor.ObjectKind == ObjectKind.BattleNpc &&
-                    actor.SubKind is 2 or 3 or 4 or 9)
-                { playerSources[playerSourceCount++] = actor.EntityId; continue; }
-                if (actor.ObjectKind != ObjectKind.BattleNpc || actor.SubKind is not (1 or 5 or 11)) continue;
-                var combatNpc = actor.SubKind == (byte)BattleNpcSubKind.Combatant;
-                var battleActor = combatNpc || actor.SubKind == (byte)BattleNpcSubKind.BNpcPart;
-                if (!GameAudioLayout.TryReadActor(actor.Address, GameAudioLayout.GameObjectSize, actor.EntityId, out var fields)) continue;
+                if (objects[index] is not ICharacter actor) continue;
+                var address = actor.Address;
+                var entityId = actor.EntityId;
+                if (address == 0 || entityId is 0 or 0xE0000000) continue;
+                if (actor is Dalamud.Game.ClientState.Objects.SubKinds.IPlayerCharacter)
+                { playerSources[playerSourceCount++] = entityId; continue; }
+                if (actor.ObjectKind != ObjectKind.BattleNpc) continue;
+                var subKind = actor.SubKind;
+                if (subKind is 2 or 3 or 4 or 9)
+                { playerSources[playerSourceCount++] = entityId; continue; }
+                if (subKind is not (1 or 5 or 11)) continue;
+                var combatNpc = subKind == (byte)BattleNpcSubKind.Combatant;
+                var owner = actor.OwnerId;
+                // PvP uses only independent enemy combatants from the game's target relation.
+                if (pvp && (!combatNpc || BossMechanics.HasOwner(owner))) continue;
+                var battleActor = combatNpc || subKind == (byte)BattleNpcSubKind.BNpcPart;
+                if (!GameAudioLayout.TryReadActor(address, GameAudioLayout.GameObjectSize, entityId, out var fields)) continue;
                 if (combatNpc)
                 {
-                    var category = localPlayer != null ? GameTargetRelation.Read(actor.Address) : null;
+                    var category = localPlayer != null ? GameTargetRelation.Read(address) : null;
                     if (!GameTargetRelation.IsEnemy(category))
                     {
                         // Allies and unknown relationships must not enter regular
                         // history or become enemies through encounter promotion.
-                        playerSources[playerSourceCount++] = actor.EntityId;
+                        playerSources[playerSourceCount++] = entityId;
                         if (!category.HasValue && haptics.EnemiesEnabled && !reportedEnemyRelationError)
                         {
                             reportedEnemyRelationError = true;
@@ -572,14 +598,13 @@ public sealed partial class Plugin : IDalamudPlugin
                 }
                 var combatant = combatNpc || battleActor && (actor.StatusFlags & StatusFlags.Hostile) != 0;
                 // Membership and NPC rank are both required; nearby FATE trash is not a boss.
-                var boss = enemyEncounters.IsBoss(enemyDuty, actor.NameId, actor.BaseId, fields.FateId);
+                var boss = !pvp && enemyEncounters.IsBoss(enemyDuty, actor.NameId, actor.BaseId, fields.FateId);
                 // The shared roster selector requires a live boss with the same
                 // NPC name. This also supports helpers for open-world bosses.
-                var helper = actor.SubKind == GameAudioLayout.BossMechanicSubKind;
-                var owner = actor.OwnerId;
-                var bossOwnerName = battleActor ? BossMechanics.OwnerName(enemyDuty, actor.NameId, actor.BaseId) : 0;
+                var helper = subKind == GameAudioLayout.BossMechanicSubKind;
+                var bossOwnerName = !pvp && battleActor ? BossMechanics.OwnerName(enemyDuty, actor.NameId, actor.BaseId) : 0;
                 var summon = battleActor && (BossMechanics.HasOwner(owner) || bossOwnerName != 0);
-                enemyCandidates[count++] = new(actor.Address, actor.EntityId, fields.DrawObject, actor.ObjectIndex,
+                enemyCandidates[count++] = new(address, entityId, fields.DrawObject, actor.ObjectIndex,
                     combatant && !boss ? EnemySoundKind.Regular : EnemySoundKind.Boss,
                     combatant ? EnemyActorRole.Combatant : helper ? EnemyActorRole.BossMechanic :
                         summon ? EnemyActorRole.BossSummon : EnemyActorRole.Unclassified,
@@ -588,7 +613,7 @@ public sealed partial class Plugin : IDalamudPlugin
         // Exclusion keeps candidate order; active roots are matched by identity
         // after filtering so a player-owned NPC cannot activate boss routing.
         count = bossEncounter.ExcludePlayerOwned(enemyCandidates.AsSpan(0, count), playerSources[..playerSourceCount]);
-        for (var i = 0; i < count; i++)
+        for (var i = 0; !pvp && i < count; i++)
         {
             var source = enemyCandidates[i];
             if (source.ObjectIndex < 0 || source.ObjectIndex >= objects.Length) continue;
@@ -597,7 +622,7 @@ public sealed partial class Plugin : IDalamudPlugin
                 actor.EntityId == source.EntityId && (actor.StatusFlags & StatusFlags.InCombat) != 0)
                 bossInCombat = true;
         }
-        bossEncounter.Update(territory, clientState.IsPvP ? 0 : enemyDuty,
+        bossEncounter.Update(territory, pvp ? 0 : enemyDuty,
             localPlayer?.EntityId ?? 0, playerInCombat, bossInCombat);
         // Only independently classified hostile enemies enter regular history.
         // Neutral/preloaded boss performers are never marked as trash.
@@ -632,7 +657,7 @@ public sealed partial class Plugin : IDalamudPlugin
                 || recording.Active
 #endif
             ),
-            prepare: playerPresent && !clientState.IsPvP && enemyDuty != 0 && (haptics.BossEnabled
+            prepare: playerPresent && !pvp && enemyDuty != 0 && (haptics.BossEnabled
 #if BCEF_DIAGNOSTICS
                 || recording.Active
 #endif
@@ -647,15 +672,38 @@ public sealed partial class Plugin : IDalamudPlugin
 
     private void PublishSettings()
     {
-        guard.SetEnabled(configuration.HasCompletedSetup && (configuration.Enabled || configuration.HapticEnabled));
+        guard.SetEnabled(configuration.HasCompletedSetup && (configuration.Enabled || configuration.AnyHapticsEnabled));
         Volatile.Write(ref settings, configuration.Snapshot(requireSetup: true));
-        var previous = Volatile.Read(ref hapticSettings);
-        var current = configuration.HapticsSnapshot(requireSetup: true);
-        Volatile.Write(ref hapticSettings, current);
+        ApplyHapticSettings(inPvp, playEnableCue: true);
         Volatile.Write(ref setupReady, configuration.HasCompletedSetup);
-        if (!previous.CombatEnabled && current.CombatEnabled || !previous.NeedsAudio && current.NeedsAudio)
-            Interlocked.Exchange(ref hapticEnableCueDeadline, Stopwatch.GetTimestamp() + Stopwatch.Frequency * 2);
-        else if (!current.NeedsAudio) Interlocked.Exchange(ref hapticEnableCueDeadline, 0);
+    }
+
+    private void ApplyHapticSettings(bool pvp, bool playEnableCue)
+    {
+        var previous = Volatile.Read(ref hapticSettings);
+        var preferences = configuration.HapticsFor(pvp);
+        var profile = previous.Profile;
+        var changedProfile = profile == null || pvp != inPvp || !ReferenceEquals(preferences, activeHapticProfile);
+        if (changedProfile)
+        {
+            // Retire before publishing. A worker that already read the old settings cannot re-enable them.
+            profile?.Retire();
+            profile = new HapticProfileSession();
+            activeHapticProfile = preferences;
+            inPvp = pvp;
+        }
+        var current = configuration.HapticsSnapshot(requireSetup: true, inPvp: pvp) with { Profile = profile };
+        Volatile.Write(ref hapticSettings, current);
+        if (!changedProfile && playEnableCue &&
+            (!previous.CombatEnabled && current.CombatEnabled || !previous.NeedsAudio && current.NeedsAudio))
+            profile!.SetEnableCueDeadline(Stopwatch.GetTimestamp() + Stopwatch.Frequency * 2);
+        else if (!playEnableCue || !current.NeedsAudio) profile!.SetEnableCueDeadline(0);
+    }
+
+    private void RequestRumbleTest(int request)
+    {
+        if (Volatile.Read(ref hapticSettings).Profile is { Active: true } profile)
+            profile.QueueRumbleTest(request);
     }
 
     private void Save()
@@ -684,8 +732,13 @@ public sealed partial class Plugin : IDalamudPlugin
             () => Volatile.Write(ref windowOpen, false),
             () => Volatile.Write(ref setupReady, false),
             () => { if (settings != null) Volatile.Write(ref settings, settings with { Enabled = false }); },
-            () => { if (hapticSettings != null) Volatile.Write(ref hapticSettings, hapticSettings with
-                { Enabled = false, BossEnabled = false, RegularEnemyEnabled = false, FootstepAmplifier = false, HitReactions = false, ScreenEffects = false }); },
+            () =>
+            {
+                var snapshot = Volatile.Read(ref hapticSettings);
+                snapshot?.Profile?.Retire();
+                if (snapshot != null) Volatile.Write(ref hapticSettings, snapshot with
+                    { Enabled = false, BossEnabled = false, RegularEnemyEnabled = false, FootstepAmplifier = false, HitReactions = false, ScreenEffects = false });
+            },
             () => Volatile.Write(ref limitBreakState, LimitBreakState.Empty),
 #if BCEF_DIAGNOSTICS
             () => recording.StopTrace(),

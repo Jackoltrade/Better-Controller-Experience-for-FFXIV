@@ -164,7 +164,7 @@ internal sealed partial class SettingsUi
     {
         var snapshot = hapticSettings;
         var enabled = snapshot.Enabled;
-        ImGui.TextUnformatted(T(configuration.HapticEnabled ? "Haptics: enabled" : "Haptics: off — your choices are kept"));
+        ImGui.TextUnformatted(T(configuration.HapticsFor(runtime.IsPvP).HapticEnabled ? "Haptics: enabled" : "Haptics: off — your choices are kept"));
         if (!runtime.UsesRegularRumble && capture?.ConfirmationError != null)
             ImGui.TextWrapped(F("Enable confirmation unavailable: {0}", capture.ConfirmationError));
         var output = capture?.Haptics;
@@ -256,8 +256,7 @@ internal sealed partial class SettingsUi
         ImGui.TextUnformatted(F("Enemy actions: skills {0}; basic attacks {1}; unknown {2}",
             capture?.EnemySkillActions ?? 0, capture?.EnemyAutoAttacks ?? 0, capture?.UnknownEnemyActions ?? 0));
         ImGui.TextUnformatted(T(!snapshot.EnemiesEnabled ? "Enemy haptics: off" : capture?.EnemySkillError != null && capture?.EnemyEncounter.BossSfx != true
-            ? "Enemy haptics: detection unavailable" : runtime.IsPvP
-            ? "Enemy haptics: paused in PvP" : !foreground ? "Enemy haptics: paused in background" :
+            ? "Enemy haptics: detection unavailable" : !foreground ? "Enemy haptics: paused in background" :
             output?.EnemiesActive == true ? "Enemy haptics: active" : "Enemy haptics: waiting for sound detection"));
         ImGui.TextUnformatted(F("Footstep blocks amplified: {0}", output?.FootstepBlocks ?? 0));
         ImGui.TextUnformatted(F("Native vibration blocks preserved: {0}", output?.PreservedNativeBlocks ?? 0));

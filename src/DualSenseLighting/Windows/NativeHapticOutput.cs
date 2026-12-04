@@ -47,6 +47,7 @@ internal sealed unsafe class NativeHapticOutput
     private sealed record ScreenFrame(ScreenEffectSample Sample, HapticSettings Settings);
     private ScreenFrame? screenFrame;
     private readonly ScreenEffectHaptics screenRenderer = new();
+    private HapticProfileSession? renderedScreenProfile;
 #if BCEF_DIAGNOSTICS
     private long screenBlocks, screenSuppressedBlocks;
     public readonly record struct ScreenMixSnapshot(long Clock, long SourceTimestamp, int InputCount,
@@ -57,18 +58,18 @@ internal sealed unsafe class NativeHapticOutput
     public long ScreenBlocks => Interlocked.Read(ref screenBlocks);
     public long ScreenSuppressedBlocks => Interlocked.Read(ref screenSuppressedBlocks);
 #endif
-    public bool ScreenEffectsActive => !Faulted && Volatile.Read(ref screenSettings) is { ScreenEffects: true, ScreenStrength: > 0 };
+    public bool ScreenEffectsActive => !Faulted && Volatile.Read(ref screenSettings) is { ProfileActive: true, ScreenEffects: true, ScreenStrength: > 0 };
     public ScreenEffectSample? ScreenSample => Volatile.Read(ref screenFrame)?.Sample;
 
     public NativeHapticOutput(nint* submixes, nint mixIn, nint moduleStart, nint moduleEnd)
     { this.submixes = submixes; this.mixIn = mixIn; this.moduleStart = moduleStart; this.moduleEnd = moduleEnd; }
     public bool Active
     {
-        get { var current = Volatile.Read(ref settings); return !Faulted && (current.Enabled && current.Strength > 0 || EnemiesActive || HitReactionsActive || FootstepsActive || ScreenEffectsActive); }
+        get { var current = Volatile.Read(ref settings); return !Faulted && current.ProfileActive && (current.Enabled && current.Strength > 0 || EnemiesActive || HitReactionsActive || FootstepsActive || ScreenEffectsActive); }
     }
     public bool FootstepsActive
     {
-        get { var current = Volatile.Read(ref settings); return !Faulted && current.FootstepAmplifier &&
+        get { var current = Volatile.Read(ref settings); return !Faulted && current.ProfileActive && current.FootstepAmplifier &&
             current.FootstepMultiplier > 1 && Volatile.Read(ref footstepContext) != 0; }
     }
 #if BCEF_DIAGNOSTICS
@@ -78,9 +79,9 @@ internal sealed unsafe class NativeHapticOutput
     public long RegularEnemyBlocks => Interlocked.Read(ref regularEnemyBlocks);
 #endif
     public bool EnemiesActive => !Faulted && Volatile.Read(ref enemyContext) != 0 &&
-        Volatile.Read(ref settings) is { EnemiesEnabled: true, EnemyStrength: > 0 };
+        Volatile.Read(ref settings) is { ProfileActive: true, EnemiesEnabled: true, EnemyStrength: > 0 };
     public bool HitReactionsActive => !Faulted && Volatile.Read(ref enemyContext) != 0 &&
-        Volatile.Read(ref settings) is { HitReactions: true, EnemyStrength: > 0 };
+        Volatile.Read(ref settings) is { ProfileActive: true, HitReactions: true, EnemyStrength: > 0 };
 #if BCEF_DIAGNOSTICS
     public long HitReactionBlocks => Interlocked.Read(ref hitReactionBlocks);
 #endif
@@ -111,7 +112,7 @@ internal sealed unsafe class NativeHapticOutput
         get
         {
             var current = Volatile.Read(ref settings);
-            return !Faulted && (current.Spatial || current.DistanceFalloff) &&
+            return !Faulted && current.ProfileActive && (current.Spatial || current.DistanceFalloff) &&
                 (current.Enabled && current.Strength > 0 || EnemiesActive || HitReactionsActive);
         }
     }
@@ -146,6 +147,7 @@ internal sealed unsafe class NativeHapticOutput
     public void Configure(HapticSettings requested, bool foreground, bool attributionSupported, bool nativeRoutingSupported = true,
         bool useRumble = false, bool stereoRumble = false, bool nativeFootstepSupported = true)
     {
+        if (!requested.ProfileActive) return;
         var enabled = requested.Enabled && foreground && attributionSupported && nativeRoutingSupported && !Faulted;
         var footsteps = nativeFootstepSupported && !useRumble && requested.FootstepAmplifier && foreground && nativeRoutingSupported && !Faulted;
         var enemies = foreground && attributionSupported && nativeRoutingSupported && !Faulted && Volatile.Read(ref enemyContext) != 0;
@@ -153,10 +155,11 @@ internal sealed unsafe class NativeHapticOutput
         var regular = enemies && requested.RegularEnemyEnabled;
         var hits = enemies && requested.HitReactions;
         var screen = requested.ScreenEffects && foreground && nativeRoutingSupported && !Faulted;
-        if (useRumble || !enabled && !footsteps && !boss && !regular && !hits && !screen) CancelEnableCue();
         var current = Volatile.Read(ref settings);
+        var profileChanged = !ReferenceEquals(current.Profile, requested.Profile);
+        if (profileChanged || useRumble || !enabled && !footsteps && !boss && !regular && !hits && !screen) CancelEnableCue();
         var bluetooth = useRumble && stereoRumble;
-        var screenChanged = ScreenOutputKey(current) !=
+        var screenChanged = profileChanged || ScreenOutputKey(current) !=
             (screen, requested.ScreenStrength, useRumble, bluetooth, requested.OutputMode, requested.RumbleController);
         if (screenChanged || ShapeKey(current) != ShapeKey(requested) ||
             (current.Enabled, current.FootstepAmplifier, current.BossEnabled, current.RegularEnemyEnabled, current.HitReactions) !=
@@ -196,7 +199,7 @@ internal sealed unsafe class NativeHapticOutput
             value.AutomaticDistance, value.DistanceOrigin, value.FollowImpact, value.FootstepMultiplier,
             value.EnemyStrength, value.RumbleStrength, value.RumblePulseMilliseconds, value.BluetoothMotorBalance);
 
-    public bool HasEnableCue => Volatile.Read(ref enableCue) is { } cue && !cue.Finished(Stopwatch.GetTimestamp());
+    public bool HasEnableCue => Volatile.Read(ref enableCue) is { } cue && Volatile.Read(ref settings).ProfileActive && !cue.Finished(Stopwatch.GetTimestamp());
 
     public void RequestEnableCue()
     {
@@ -210,8 +213,8 @@ internal sealed unsafe class NativeHapticOutput
     // sample racing a disable, backend change or controller selection.
     public void SetScreenEffects(ScreenEffectSample? sample, HapticSettings expected)
     {
-        if (sample == null || sample.Effects == ScreenEffectKind.None || !float.IsFinite(sample.Level) || sample.Level <= 0 || !ScreenEffectsActive ||
-            !ReferenceEquals(expected, Volatile.Read(ref screenSettings)))
+        if (!expected.ProfileActive || !ReferenceEquals(expected, Volatile.Read(ref screenSettings))) return;
+        if (sample == null || sample.Effects == ScreenEffectKind.None || !float.IsFinite(sample.Level) || sample.Level <= 0 || !ScreenEffectsActive)
         { Volatile.Write(ref screenFrame, null); return; }
         Volatile.Write(ref screenFrame, new(sample, expected));
     }
@@ -248,6 +251,11 @@ internal sealed unsafe class NativeHapticOutput
             Record(guard!);
 #endif
             return;
+        }
+        if (!ReferenceEquals(renderedScreenProfile, current.Profile))
+        {
+            screenRenderer.Reset();
+            renderedScreenProfile = current.Profile;
         }
         var sample = frame.Sample;
         var level = ScreenEffectHaptics.Amplitude(sample, now, current.ScreenStrength);
@@ -323,7 +331,7 @@ internal sealed unsafe class NativeHapticOutput
 #endif
             return;
         }
-        if (!ReferenceEquals(current, Volatile.Read(ref screenSettings)) || !ReferenceEquals(frame, Volatile.Read(ref screenFrame)))
+        if (!current.ProfileActive || !ReferenceEquals(current, Volatile.Read(ref screenSettings)) || !ReferenceEquals(frame, Volatile.Read(ref screenFrame)))
         {
 #if BCEF_DIAGNOSTICS
             Record("settings-changed", level);
@@ -350,7 +358,7 @@ internal sealed unsafe class NativeHapticOutput
         var now = Stopwatch.GetTimestamp();
         var rendered = cue.Render(samples, now);
         // A disable/new request can invalidate this block while it is being prepared.
-        if (!ReferenceEquals(cue, Volatile.Read(ref enableCue)) ||
+        if (!current.ProfileActive || !ReferenceEquals(cue, Volatile.Read(ref enableCue)) ||
             !ReferenceEquals(current, Volatile.Read(ref settings))) return;
         if (rendered)
             fixed (float* pcm = samples)
@@ -387,6 +395,7 @@ internal sealed unsafe class NativeHapticOutput
         Vector3? distancePosition = null, bool allowUnlocatedExecution = false)
     {
         var current = Volatile.Read(ref settings);
+        if (!current.ProfileActive) return default;
         if (owned || !EnemiesActive) enemy = EnemySoundKind.None;
         var combatGain = current.AdditionalGain(owned, bus, flags, false, enemy, hitReaction, arenaEffect);
         var footstepCandidate = bus == 6 && FootstepsActive;
@@ -471,8 +480,10 @@ internal sealed unsafe class NativeHapticOutput
 
     public float? Mix(Frame frame, float* scratch, int sampleCount, uint format)
     {
-        if (!frame.HasOutput || frame.Rumble != UsesRumble || scratch == null || sampleCount <= 0 || frame.Gain <= 0 ||
-            !ReferenceEquals(frame.Settings, Volatile.Read(ref settings)) ||
+        var current = frame.Settings;
+        if (!frame.HasOutput || current is not { ProfileActive: true } || frame.Rumble != UsesRumble ||
+            scratch == null || sampleCount <= 0 || frame.Gain <= 0 ||
+            !ReferenceEquals(current, Volatile.Read(ref settings)) ||
             !ReferenceEquals(frame.Epoch, Volatile.Read(ref impactEpoch)) || !Active ||
             frame.Enemy != EnemySoundKind.None && !EnemiesActive ||
             frame.HitReaction && !HitReactionsActive ||
@@ -484,13 +495,11 @@ internal sealed unsafe class NativeHapticOutput
             // processed samples as native sends; it does not modify this buffer.
             var rms = SfxLoudness.MeasureRms(new ReadOnlySpan<float>(scratch, sampleCount));
             measured = rms;
-            if (rms <= 0) return rms;
+            if (rms <= 0 || !current.ProfileActive) return rms;
             if (frame.Rumble)
             {
-                Span<float> level = stackalloc float[1];
-                level[0] = RumbleMotors.Measure(rms, frame.Gain, frame.Spatial);
-                RumbleSignal.Observe(level, frame.RumbleGeneration);
-                if (frame.Settings?.BluetoothRumble == true)
+                RumbleSignal.ObserveLevel(RumbleMotors.Measure(rms, frame.Gain, frame.Spatial), frame.RumbleGeneration);
+                if (current.BluetoothRumble)
                 {
                     var sides = RumbleMotors.MeasureStereo(rms, frame.Gain, frame.Spatial);
                     if (frame.StereoEpoch is { } epoch) RumbleStereo.Observe(sides.Left, sides.Right, epoch);
@@ -503,14 +512,14 @@ internal sealed unsafe class NativeHapticOutput
                     var output = stackalloc float[2048];
                     var matrix = sampleCount == 4096 ? stereo16 : stereo8;
                     if (matrix == null || !HapticSpatializer.Render(new ReadOnlySpan<float>(scratch, sampleCount), matrix,
-                        new Span<float>(output, 2048), frame.Spatial)) return rms;
+                        new Span<float>(output, 2048), frame.Spatial) || !current.ProfileActive) return rms;
                     ((delegate* unmanaged<nint, float*, uint, float, uint, void>)mixIn)(frame.Destination, output, 256, frame.Gain, 0);
                 }
 #if BCEF_DIAGNOSTICS
                 Interlocked.Increment(ref spatialBlocks);
                 if (frame.Biased) Interlocked.Increment(ref biasedBlocks);
 #endif
-                if (frame.Enemy == EnemySoundKind.None && !frame.HitReaction && frame.Settings is { Spatial: true, FollowImpact: true } && frame.Source is { } point && Listener is { } pose)
+                if (frame.Enemy == EnemySoundKind.None && !frame.HitReaction && current is { Spatial: true, FollowImpact: true } && frame.Source is { } point && Listener is { } pose)
                 {
                     var offset = point - pose.Origin;
                     if (new Vector2(offset.X, offset.Z).Length() >= 0.75f)
@@ -526,10 +535,10 @@ internal sealed unsafe class NativeHapticOutput
             }
             else
             {
-                if (!frame.Rumble)
+                if (!frame.Rumble && current.ProfileActive)
                     ((delegate* unmanaged<nint, float*, uint, float, uint, void>)mixIn)(frame.Destination, scratch, 256, frame.Gain, format);
 #if BCEF_DIAGNOSTICS
-                if (frame.Route != HapticRoute.NativeFootstep && frame.Settings?.Spatial == true)
+                if (frame.Route != HapticRoute.NativeFootstep && current.Spatial)
                     Interlocked.Increment(ref unpositionedBlocks);
 #endif
             }

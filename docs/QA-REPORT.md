@@ -1,8 +1,161 @@
 # Public test QA report
 
-Version: **0.20.1.0 release candidate** · Checked: **2026-11-12** · Target: **Windows x64, USB/Bluetooth DualSense, XInput, Dalamud API 15**
+Version: **0.21.0.0** · Checked: **2026-12-05** · Target: **Windows x64, USB/Bluetooth DualSense, XInput, Dalamud API 15**
 
-## Current verification: v0.20.1
+## v0.21.0 release verification
+
+The new PvP profile and the performance changes described below ship in v0.21.0.
+The follow-up review scored the preceding working tree 9.01/10 and identified
+two remaining motor-submit timing windows. The release adds regression checks
+that retire the profile during Bluetooth report construction and during the
+XInput foreground query on both the game and worker paths. Bluetooth submits
+an explicit motor stop with valid lighting and checksum fields. XInput sends
+the game's base vibration when the plugin profile has retired.
+
+Locked Windows builds passed all 62 check groups in both flavors and under
+isolated coverage. The production suite also passed against international
+API 15 bindings. The local launchers supplied Chinese Dalamud 15.0.4.2 and
+international Dalamud 15.0.4.0. The standard and Japanese packages passed
+local packaging verification. The Windows Python run passed 36 applicable
+checks and skipped 14 Ubuntu-only publishing fixtures. Generated boss catalog
+validation passed. Local NuGet advisory lookup returned NU1900. Live PvP
+feedback, physical latency and whole-game frame times remain unmeasured.
+Local receipts are under `work/release-0.21.0/`.
+
+## November 30 PvP and PvE haptics handoff verification
+
+The framework retires the outgoing profile before publishing the incoming one.
+Native audio, XInput and Bluetooth check that lifetime before adding feedback.
+A worker that already read the retired settings cannot reactivate them. The
+worker clears the old pulse, test and confirmation on its next tick and keeps
+the selected controller available for fresh input. Diagnostics reads the
+master switch from the active profile.
+
+The source-voice callback now matches the installed
+`FFXIVClientStructs.CoreSourceVoice.Render` return type and sample pointer.
+The compiled regression checks verify the binding, exactly-once original
+playback and unmodified original PCM. Vibration uses the validated PCM after
+playback.
+
+The replays cover new and previously prepared audio blocks between retirement
+and worker configuration, a worker attempting to reapply retired settings,
+returning to PvE, a stale screen sample, XInput's native motor merge, a queued
+Bluetooth write and a rumble test on the same controller. They exercise the
+reported leak and confirm that fresh output resumes on the incoming profile.
+
+Both Windows x64/API 15 builds passed **62/62 groups**, normally and under
+isolated coverage, with **595,235 production** and **595,313 development**
+assertions per run. NuGet advisory lookup was unavailable during locked restore.
+Live PvP/hardware verification and a fresh independent review score remain
+pending. Build logs and coverage summaries are under
+`work/profile-handoff-review-qa/`.
+
+## November 30 full-plugin performance verification
+
+The comparison uses the staged pre-optimization and rebuilt production DLLs and
+their matching benchmark assemblies on an AMD Ryzen AI 9 HX 370 with Windows
+x64 and .NET 10.0.14. Three alternating processes per revision ran 34 controller
+scenarios, nine roster scenarios, five helper benchmarks and five compiled
+component benchmarks. The table shows medians of warmed batches or helper runs.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| 16-channel spatial downmix, 256 frames | 3.261 µs | 1.936 µs |
+| Bluetooth report checksum | 0.767 µs | 0.166 µs |
+| Quiet camera observation | 5.442 µs | 5.134 µs |
+| Active blur camera observation | 5.980 µs | 5.109 µs |
+| One Bluetooth controller, animated tick | 1.281 µs | 0.607 µs |
+| One USB controller, animated tick | 0.511 µs | 0.440 µs |
+| One USB controller, steady lighting with refresh | 0.192 µs | 0.150 µs |
+| Enabled lighting with no connected controller | 0.096 µs | 0.020 µs |
+
+Steady USB lighting with refresh dropped from 58.8 to 20.3 managed bytes per
+simulated tick. Without a connected controller it dropped from 7.3 to 2.2 bytes
+per tick, including periodic discovery. Quiet camera observation and the tested
+audio helpers allocated zero managed bytes per operation. The unchanged RMS
+control varied from 0.54 to 0.60 µs across runs.
+
+The downmix sums stereo coefficients once per block and keeps the sample
+operation order. The Bluetooth path uses one IEEE CRC-32 table for both HID
+transaction seeds. The lighting worker walks its owned device dictionary
+directly, skips empty output, and renders no RGB frame for rumble-only output.
+A failed handle can be removed during .NET dictionary enumeration, so healthy
+controllers still receive their reports. [Dictionary enumeration contract](https://learn.microsoft.com/en-us/dotnet/api/system.collections.generic.dictionary-2.enumerator?view=net-10.0#remarks)
+
+The framework shares one focus sample for its update. Native callbacks and
+controller writes still check focus at their output boundaries. The camera reads
+the adjacent offsets and active index together, and the Limit Break reader skips
+inactive gauge access. The rumble path sends the validated normalized motor
+level directly to the peak handoff. That handoff often takes an empty peak, which
+can now return from a read alone.
+
+All 34 simulated controller scenarios matched the prior report checksums and
+write counts, including timeout, reconnect, cancellation, asynchronous writes
+and focus release. A regression test also confirms that a failed controller
+cannot interrupt the next controller's write. The compiled downmix matched
+3,000 prior blocks bit for bit across 8 and 16 channels, including invalid input.
+Independent CRC checks covered 4,096 output and firmware vectors. Compiled
+replays confirmed camera readings, Limit Break states, and PvP/PvE profile,
+NPC cast, model ownership and boss fallback behavior. Output uses the existing
+polling interval, waveform, distance rules and write deadline.
+
+Both optimized flavors passed all **62 check groups** normally and with isolated
+coverage, with 595,225 production and 595,303 development assertions. Mapped
+source-union coverage was **4,410/6,447 (68.40%)** for production and
+**4,793/7,461 (64.24%)** for development. These are managed source mappings from
+the loaded assemblies. Build-process, coverage-process, runner, 36 applicable
+Windows Python checks and generated boss catalog validation passed. The 14
+Ubuntu-only publishing fixtures were skipped. NuGet advisory lookup was
+unavailable during locked restore.
+
+The worker and camera fixtures use simulated devices and owned test buffers.
+Game FPS, live hook cost, actual configuration-save I/O and vibration latency
+remain unmeasured. Autosave still uses Dalamud's synchronous save when its
+debounced deadline is reached. Raw samples, DLL hashes and verification logs are
+under `work/full-performance-20261130/`.
+
+## Earlier November 30 verification of PvP profiles and NPC haptics
+
+Both optimized Windows x64 builds pass **62/62 check groups** with no failures
+or skips. Production passes 595,220 assertions and development passes 595,298.
+The assembly verifier confirms the expected diagnostics boundary. Locked restore
+and compilation succeeded. NuGet's vulnerability service was unreachable during
+this run (`NU1900`).
+
+The comparison uses the staged production DLL from before this optimization and
+the rebuilt production DLL. The compiled `UpdateEnemyActors` adapter ran against
+a 512-slot fixture on an AMD Ryzen AI 9 HX 370. The fixture models players,
+enemy NPCs with active casts, a friendly NPC, a player-owned NPC and a noncombat
+NPC. Each revision ran in three alternating processes, with nine warmed batches
+of 12,000 roster updates per process.
+
+| Active roster fixture | Before, median per update | After, median per update |
+| --- | ---: | ---: |
+| 8 players, 26 enemy NPCs | 10.15 µs | 7.09 µs |
+| 72 players, 26 enemy NPCs | 12.34 µs | 8.84 µs |
+| 72 players, 64 enemy NPCs | 29.68 µs | 15.97 µs |
+
+Steady-state roster updates allocated zero managed bytes in every fixture.
+Disabled, background and capture-absent updates skipped target classification.
+With the observer unavailable, the 26-NPC fixture fell from 27 classification
+calls to zero per update. The active path retained every live relation check.
+Publishing a profile change measured about 0.07 µs and 160 managed bytes per
+switch. The profile is rebuilt on a settings or mode change.
+
+The replay checks live friend/enemy changes, cast evidence on the correct NPC,
+model ownership and exclusions for players, pets and unrelated NPCs. A separate
+step verifies that when action observation is unavailable the shared audio adapter
+still publishes and refreshes the exact PvE boss identity. Profile tests cover
+configuration isolation and reset behavior. The existing CPU benchmark also passes. The Windows Python run passed all 36
+applicable checks. Its 14 Ubuntu-only publishing fixtures were skipped.
+
+The replay uses fixture object-table services and a stub target-classification
+function. It does not measure client frame time, the game's native classifier,
+or physical controller timing. Live PvP NPC feedback has yet to be confirmed.
+The build logs, exact DLL hashes, raw samples and summary are in
+`work/pvp-performance-20261130/`.
+
+## November 12 verification of the v0.20.1 release candidate
 
 The project, assembly and source manifest agree on **0.20.1 / 0.20.1.0**.
 The standard locked Windows SDK build and metadata verifier pass for both

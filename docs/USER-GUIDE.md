@@ -108,6 +108,11 @@ For **Bottom LEDs**, select a count from Off to five and an animation: Steady, C
 
 ## Haptics
 
+In **Haptics**, turn on **Use different settings in PvP** to show the **PvP Haptics**
+tab. It uses the same controls and starts from your usual settings. Changes there
+apply only in PvP areas, and each tab has its own reset. In PvP, **Regular enemy skills**
+follows hostile NPC skills. **Boss skills** and **Player hit reactions** are available in PvE.
+
 ### Master switch and combat categories
 
 **Enable haptics** controls all plugin-added vibration. Under it, **Combat**, **Screen effects** and **Footstep amplification** are separate sections. Turning the master off pauses all three and keeps their settings. Native game vibration, speaker audio and trigger commands retain the game's behavior.
@@ -160,7 +165,7 @@ Under **Player SFX settings**, **Follow skill impacts** steers character-origin 
 
 Screen feedback follows actual camera shake and supported blur/chromatic effects alongside other vibration, with combined output limited. Finished effects are not replayed later. Ordinary camera movement, zoom, bloom and depth of field do not trigger it; Black Hole distortion is not yet mapped.
 
-It has its own strength, default **25%**, and ignores combat direction/distance and player/enemy strength. The screen signal is centered; Bluetooth motor balance still applies to its final commands. USB DualSense can reproduce distinct textures; basic rumble follows effect intensity. It pauses in PvP, during zone transitions, without a character and in the background. See [screen-effect inventory and timing limits](SCREEN-EFFECT-HAPTICS.md). Physical display/controller latency still applies.
+It has its own strength, default **25%**, and ignores combat direction/distance and player/enemy strength. The screen signal is centered. Bluetooth motor balance applies to the final commands. USB DualSense can reproduce distinct textures, while basic rumble follows effect intensity. It works in PvE and PvP and pauses during zone transitions, without a character and in the background. See [screen-effect inventory and timing limits](SCREEN-EFFECT-HAPTICS.md). Physical display/controller latency still applies.
 
 ### Native footstep amplification
 

@@ -255,25 +255,28 @@ internal sealed unsafe class SfxAudioCapture : IDisposable
 #if BCEF_DIAGNOSTICS
         EnemyEncounter = encounter with { BossSfx = allowed && encounter.BossSfx };
 #endif
-        var sourceCount = 0;
-        if (allowed && !EnemySkillsReady)
+        var skillObserverReady = allowed && EnemySkillsReady;
+        scoped ReadOnlySpan<GameAudioLayout.EnemyActor> sources = allowed ? actors : default;
+        if (allowed && !skillObserverReady)
         {
             // Exact NPC ownership remains usable if optional action observation
             // fails. Legacy skill/hit routes must not retain stale action tags.
-            Span<GameAudioLayout.EnemyActor> sources = stackalloc GameAudioLayout.EnemyActor[actors.Length];
+            Span<GameAudioLayout.EnemyActor> fallback = stackalloc GameAudioLayout.EnemyActor[actors.Length];
+            var count = 0;
             foreach (var actor in actors)
                 if (actor.Kind == EnemySoundKind.Boss && actor.Role == EnemyActorRole.BossEncounter)
-                    sources[sourceCount++] = actor;
-            ownership?.SetEnemies(sources[..sourceCount], territory);
+                    fallback[count++] = actor;
+            sources = fallback[..count];
         }
-        else ownership?.SetEnemies(allowed ? actors : default, territory);
-        Haptics?.SetEnemyContext(allowed && (EnemySkillsReady || sourceCount != 0));
-        if (!allowed || ownership == null) return;
+        ownership?.SetEnemies(sources, territory);
+        Haptics?.SetEnemyContext(allowed && (skillObserverReady || !sources.IsEmpty));
+        if (ownership == null || sources.IsEmpty) return;
         Span<nint> models = stackalloc nint[32];
-        foreach (var actor in actors)
+        for (var i = 0; i < sources.Length; i++)
         {
+            var actor = sources[i];
             var count = ReadDrawModels(actor.DrawObject, models);
-            ownership.ResolveCaster(actor.Actor, 0)?.SetDrawChildren(models[..count]);
+            ownership.EnemyAt(i, actor)?.SetDrawChildren(models[..count]);
         }
     }
 
@@ -287,9 +290,9 @@ internal sealed unsafe class SfxAudioCapture : IDisposable
         return true;
     }
 
-    // The validated executable returns zero in EAX; retain the original return value as well as its arguments.
+    // Matches FFXIVClientStructs CoreSourceVoice.Render.
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
-    private delegate int RenderDelegate(GameAudioLayout.SourceVoice* voice, float* scratch);
+    private delegate void RenderDelegate(GameAudioLayout.SourceVoice* voice, float* scratch);
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     private delegate int SubmixRenderDelegate(nint submix);
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
@@ -784,7 +787,7 @@ internal sealed unsafe class SfxAudioCapture : IDisposable
         return entry;
     }
 
-    private int Render(GameAudioLayout.SourceVoice* voice, float* scratch)
+    private void Render(GameAudioLayout.SourceVoice* voice, float* scratch)
     {
         var count = 0;
 #if BCEF_DIAGNOSTICS
@@ -882,9 +885,8 @@ internal sealed unsafe class SfxAudioCapture : IDisposable
 
         // Always call playback exactly once, with the original pointers. No analysis exception
         // may skip this call, and none of the audio samples or native parameters are written.
-        var result = render.OriginalDisposeSafe(voice, scratch);
-        float? hapticRms = null;
-        if (result == 0 && hapticCount > 0) hapticRms = Haptics!.Mix(hapticFrame, scratch, hapticCount, hapticFormat);
+        render.OriginalDisposeSafe(voice, scratch);
+        var hapticRms = hapticCount > 0 ? Haptics!.Mix(hapticFrame, scratch, hapticCount, hapticFormat) : null;
 #if BCEF_DIAGNOSTICS
         if (traceCount > 0 && Volatile.Read(ref tracing) != 0)
         {
@@ -904,7 +906,6 @@ internal sealed unsafe class SfxAudioCapture : IDisposable
             }
             catch { Fault(); }
         }
-        return result;
     }
 
     private void Fault()

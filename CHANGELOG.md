@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.21.0 — Separate PvP haptics profiles
+
+- Enable **Use different settings in PvP** to configure a separate haptics profile for PvP. Keep independent options for your own skills, enemy skills, screen effects and footsteps.
+- Enable **Regular enemy skills** for feedback from hostile NPC skills in PvP.
+- Switch profiles without carrying over added vibration, controller tests or confirmation pulses.
+- Reduce CPU work in controller output, spatial haptics and screen-effect sampling.
+
 ## 0.20.1 — Lower controller-effect CPU usage
 
 - Reduce active audio-processing work with vectorized loudness measurement while retaining complete sample validation and a scalar fallback.

@@ -23,6 +23,7 @@ internal static class BluetoothChecks
         await CheckMotorBalance(check);
         await CheckRumbleOnly(check);
         await CheckFailures(check);
+        await CheckRetiredProfile(check);
         await CheckCancellation(check);
         await CheckRecovery(check);
         await CheckAdmission(check);
@@ -461,6 +462,11 @@ internal static class BluetoothChecks
     private sealed class RecoveryDevice(int length) : ILightingDevice
     {
         public int ReportLength => length;
+        public Action? ReadRumbleCapability;
+        public bool ImprovedRumble
+        {
+            get { ReadRumbleCapability?.Invoke(); return false; }
+        }
         public readonly List<byte[]> Reports = new();
         public bool Disposed, FailClear, ThrowDispose;
         public Func<byte[], CancellationToken, Task>? AfterAccept;
@@ -563,6 +569,33 @@ internal static class BluetoothChecks
                 devices.Opened[1].Reports.Count == 2,
                 "A failing clear/close/diagnostic callback skipped another controller's cleanup");
         }
+    }
+
+    private static async Task CheckRetiredProfile(Action<bool, string> check)
+    {
+        var devices = new RecoveryDevices();
+        using var session = new LightingSession(devices, () => true, _ => { });
+        var profile = new HapticProfileSession();
+        session.SetRumbleProfile(profile);
+        var lighting = LightingSettings.Default;
+        session.Discover(true, true, 0);
+        session.SetVibration(0, new(16000, 32000));
+        await session.TickAsync(lighting, 0, default);
+        var device = devices.Opened[0];
+        check(device.Reports[^1][5] != 0 && device.Reports[^1][6] != 0, "The outgoing Bluetooth profile never sent rumble");
+        session.SetVibration(0, new(60000, 60000));
+        device.ReadRumbleCapability = profile.Retire;
+        await session.TickAsync(lighting with { Red = 1 }, .1, default);
+        device.ReadRumbleCapability = null;
+        check(device.Reports[^1][5] == 0 && device.Reports[^1][6] == 0 && device.Reports[^1][47] == 1 &&
+            DualSenseReport.HasValidChecksum(device.Reports[^1]) && session.BluetoothMotorCommand == default,
+            "Profile retirement during Bluetooth report construction retained motor output or damaged lighting");
+
+        session.SetRumbleProfile(new());
+        session.SetVibration(0, new(8000, 12000));
+        await session.TickAsync(lighting, .2, default);
+        check(device.Reports[^1][5] == 46 && device.Reports[^1][6] == 31 && devices.Opened.Count == 1,
+            "The incoming Bluetooth profile did not resume on the same handle");
     }
 
     private static async Task CheckAdmission(Action<bool, string> check)

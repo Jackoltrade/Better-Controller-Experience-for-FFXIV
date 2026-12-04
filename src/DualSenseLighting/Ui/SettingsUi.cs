@@ -64,7 +64,7 @@ internal sealed partial class SettingsUi : IDisposable
         Recording, DeleteRecordings,
 #endif
     }
-    private enum ResetTarget { Lighting, Haptics }
+    private enum ResetTarget { Lighting, Haptics, PvpHaptics }
     private ResetTarget? resetTarget;
     private bool showGeneralInfo, setupLighting, setupHaptics;
 
@@ -234,7 +234,15 @@ internal sealed partial class SettingsUi : IDisposable
                     {
                         activeSettings = ResetTarget.Haptics;
                         ImGui.BeginDisabled(!configuration.HasCompletedSetup);
-                        try { DrawHaptics(); }
+                        try { DrawHaptics(configuration, inPvpTab: false); }
+                        finally { ImGui.EndDisabled(); ImGui.EndTabItem(); }
+                    }
+                    if (configuration.UsePvpHaptics && configuration.PvpHaptics is { } profile &&
+                        ImGui.BeginTabItem(Label("PvP Haptics")))
+                    {
+                        activeSettings = ResetTarget.PvpHaptics;
+                        ImGui.BeginDisabled(!configuration.HasCompletedSetup);
+                        try { DrawHaptics(profile, inPvpTab: true); }
                         finally { ImGui.EndDisabled(); ImGui.EndTabItem(); }
                     }
 #if BCEF_DIAGNOSTICS
@@ -292,7 +300,12 @@ internal sealed partial class SettingsUi : IDisposable
         DialogKind.Recording => "Before recording",
         DialogKind.DeleteRecordings => "Delete saved recordings?",
 #endif
-        _ => resetTarget == ResetTarget.Lighting ? "Reset lighting?" : "Reset haptics?",
+        _ => resetTarget switch
+        {
+            ResetTarget.Lighting => "Reset lighting?",
+            ResetTarget.PvpHaptics => "Reset PvP haptics?",
+            _ => "Reset haptics?",
+        },
     });
 
     private void DrawDialog()
@@ -411,9 +424,12 @@ internal sealed partial class SettingsUi : IDisposable
     private void DrawResetConfirmation()
     {
         if (!resetTarget.HasValue) { CloseDialog(); return; }
-        ImGui.TextWrapped(T(resetTarget == ResetTarget.Lighting
-            ? "Restore the default lighting settings? Your haptics settings and language will stay the same."
-            : "Restore the default haptics settings? Your lighting settings and language will stay the same."));
+        ImGui.TextWrapped(T(resetTarget switch
+        {
+            ResetTarget.Lighting => "Restore the default lighting settings? Your haptics settings and language will stay the same.",
+            ResetTarget.PvpHaptics => "Restore the default haptics settings for PvP?",
+            _ => "Restore the default haptics settings? Your lighting settings and language will stay the same.",
+        }));
         ImGui.Spacing();
         if (ImGui.Button(Label("Cancel")))
         {
@@ -426,6 +442,7 @@ internal sealed partial class SettingsUi : IDisposable
         {
             if (resetTarget == ResetTarget.Lighting) configuration.ResetLightingToDefaults();
             else if (resetTarget == ResetTarget.Haptics) configuration.ResetHapticsToDefaults();
+            else if (resetTarget == ResetTarget.PvpHaptics) configuration.ResetPvpHapticsToDefaults();
             Changed();
             Save();
             CloseDialog();
@@ -813,27 +830,41 @@ internal sealed partial class SettingsUi : IDisposable
         publishSavedSetup();
     }
 
-    private void DrawHaptics()
+    private void DrawHaptics(HapticPreferences preferences, bool inPvpTab)
     {
+        var state = runtime;
+        var activeProfile = ReferenceEquals(preferences, configuration.HapticsFor(state.IsPvP));
+        var snapshot = activeProfile ? hapticSettings : preferences.CreateSnapshot(inPvp: inPvpTab);
+        if (!inPvpTab)
+        {
+            var separate = configuration.UsePvpHaptics;
+            if (ImGui.Checkbox(Label("Use different settings in PvP"), ref separate))
+            {
+                if (separate) configuration.PvpHaptics ??= configuration.CreatePvpHaptics();
+                configuration.UsePvpHaptics = separate;
+                Changed();
+            }
+        }
+        if (inPvpTab) ImGui.TextWrapped(T("These settings apply only in PvP areas."));
         ImGui.TextWrapped(T("Detailed DualSense haptics require a USB cable. Bluetooth supports RGB lighting and basic rumble."));
         ImGui.Spacing();
-        var enabled = configuration.HapticEnabled;
+        var enabled = preferences.HapticEnabled;
         if (ImGui.Checkbox(Label("Enable haptics"), ref enabled))
-        { configuration.HapticEnabled = enabled; Changed(); }
+        { preferences.HapticEnabled = enabled; Changed(); }
         Help("The game's own vibration is unaffected.");
         ImGui.BeginDisabled(!enabled);
         try
         {
-            if (ImGui.CollapsingHeader(Label("Vibration output"))) DrawHapticOutput();
+            if (ImGui.CollapsingHeader(Label("Vibration output"))) DrawHapticOutput(preferences, snapshot, activeProfile);
             Section("Combat");
-            DrawCombatHaptics();
+            DrawCombatHaptics(preferences, snapshot, inPvpTab);
             Section("Screen effects");
-            DrawScreenEffectHaptics();
+            DrawScreenEffectHaptics(preferences);
             Section("Footstep amplification");
             var footstepsAvailable = HapticOutputSelection.SupportsFootstepAmplification(
-                configuration.HapticOutput, session.HasUsb, session.HasBluetooth);
+                preferences.HapticOutput, session.HasUsb, session.HasBluetooth);
             ImGui.BeginDisabled(!footstepsAvailable);
-            try { DrawFootstepHaptics(); }
+            try { DrawFootstepHaptics(preferences); }
             finally { ImGui.EndDisabled(); }
             if (!footstepsAvailable)
                 ImGui.TextWrapped(T("Connect a DualSense or DualSense Edge by USB and select Automatic or DualSense haptics."));
@@ -841,53 +872,52 @@ internal sealed partial class SettingsUi : IDisposable
         finally { ImGui.EndDisabled(); }
     }
 
-    private void DrawHapticOutput()
+    private void DrawHapticOutput(HapticPreferences preferences, HapticSettings snapshot, bool activeProfile)
     {
-        var mode = (int)(Enum.IsDefined(configuration.HapticOutput) ? configuration.HapticOutput : HapticOutputMode.Automatic);
+        var mode = (int)(Enum.IsDefined(preferences.HapticOutput) ? preferences.HapticOutput : HapticOutputMode.Automatic);
         if (ImGui.Combo(Label("Output mode"), ref mode,
             uiText.Options("Automatic\0DualSense haptics\0Regular rumble (XInput)\0DualSense Bluetooth rumble\0")))
-        { configuration.HapticOutput = (HapticOutputMode)mode; Changed(); }
+        { preferences.HapticOutput = (HapticOutputMode)mode; Changed(); }
         Help("Automatic chooses USB DualSense, then Bluetooth DualSense, then XInput.");
-        var output = HapticOutputSelection.Resolve(configuration.HapticOutput, session.HasUsb, session.HasBluetooth);
+        var output = HapticOutputSelection.Resolve(preferences.HapticOutput, session.HasUsb, session.HasBluetooth);
         if (output == HapticOutputMode.XInput)
         {
-            var controller = Math.Clamp(configuration.RumbleController + 1, 0, 4);
+            var controller = Math.Clamp(preferences.RumbleController + 1, 0, 4);
             if (ImGui.Combo(Label("Rumble controller"), ref controller,
                 uiText.Options("First connected\0Controller 1\0Controller 2\0Controller 3\0Controller 4\0")))
-            { configuration.RumbleController = controller - 1; Changed(); }
+            { preferences.RumbleController = controller - 1; Changed(); }
             Help("XInput uses motor-frequency balance. DirectInput devices need a mapper.");
         }
         if (output == HapticOutputMode.DualSense) return;
         Subsection("Basic rumble");
-        DrawBasicRumbleSettings(output == HapticOutputMode.Bluetooth);
+        DrawBasicRumbleSettings(preferences, snapshot, output == HapticOutputMode.Bluetooth, activeProfile);
     }
 
-    private void DrawBasicRumbleSettings(bool bluetooth)
+    private void DrawBasicRumbleSettings(HapticPreferences preferences, HapticSettings snapshot, bool bluetooth, bool activeProfile)
     {
-        var snapshot = hapticSettings;
         var strength = snapshot.RumbleStrength * 100;
         if (ImGui.SliderFloat(Label("Rumble strength"), ref strength, 0, 100, "%.0f%%"))
-        { configuration.RumbleStrength = strength / 100; Changed(); }
+        { preferences.RumbleStrength = strength / 100; Changed(); }
         Help("Caps the strength of added combat rumble.");
         var milliseconds = snapshot.RumblePulseMilliseconds;
         if (ImGui.SliderInt(Label("Pulse duration"), ref milliseconds, RumblePulse.MinimumMilliseconds, RumblePulse.MaximumMilliseconds, "%d ms"))
-        { configuration.RumblePulseMilliseconds = milliseconds; Changed(); }
+        { preferences.RumblePulseMilliseconds = milliseconds; Changed(); }
         Help("Longer pulses feel heavier. Sustained sounds do not keep the motors buzzing.");
         if (bluetooth)
         {
             var balance = snapshot.BluetoothMotorBalance * 100;
             if (ImGui.SliderFloat(Label("Bluetooth motor balance"), ref balance, -100, 100, "%+.0f%%"))
-            { configuration.BluetoothMotorBalance = balance / 100; Changed(); }
+            { preferences.BluetoothMotorBalance = balance / 100; Changed(); }
             Help("Positive values soften the left motor; negative values soften the right. The motors have different textures.");
         }
-        ImGui.BeginDisabled(runtime.RumbleSlot < 0 || strength <= 0);
+        ImGui.BeginDisabled(!activeProfile || runtime.RumbleSlot < 0 || strength <= 0);
         try
         {
             if (ImGui.Button(Label("Test rumble strength"))) requestRumbleTest(1);
         }
         finally { ImGui.EndDisabled(); }
         Help("Plays a weak pulse, then a strong one. Other added vibration pauses during the test.");
-        ImGui.BeginDisabled(runtime.RumbleSlot < 0 || strength <= 0);
+        ImGui.BeginDisabled(!activeProfile || runtime.RumbleSlot < 0 || strength <= 0);
         try
         {
             if (ImGui.Button(Label("Test left/right motors"))) requestRumbleTest(2);
@@ -901,96 +931,107 @@ internal sealed partial class SettingsUi : IDisposable
 #endif
     }
 
-    private void DrawCombatHaptics()
+    private void DrawCombatHaptics(HapticPreferences preferences, HapticSettings snapshot, bool inPvpTab)
     {
-        var combat = configuration.CombatHaptics;
+        var combat = preferences.CombatHaptics;
         if (ImGui.Checkbox(Label("Enable combat haptics"), ref combat))
-        { configuration.CombatHaptics = combat; Changed(); }
+        { preferences.CombatHaptics = combat; Changed(); }
         ImGui.Indent();
         ImGui.BeginDisabled(!combat);
         try
         {
-            var player = configuration.CharacterHaptics;
+            var player = preferences.CharacterHaptics;
             if (ImGui.Checkbox(Label("Player SFX based"), ref player))
-            { configuration.CharacterHaptics = player; Changed(); }
+            { preferences.CharacterHaptics = player; Changed(); }
             Help("Follows your skill and weapon sounds.");
             ImGui.BeginDisabled(!player);
             try
             {
-                var strength = hapticSettings.Strength * 100;
+                var strength = HapticSettings.NormalizeStrength(preferences.HapticStrength) * 100;
                 if (ImGui.SliderFloat(Label("Player vibration strength"), ref strength, 0, 100, "%.0f%%"))
-                { configuration.HapticStrength = strength / 100; Changed(); }
-                if (ImGui.CollapsingHeader(Label("Player SFX settings"))) DrawPlayerImpactSettings();
+                { preferences.HapticStrength = strength / 100; Changed(); }
+                if (ImGui.CollapsingHeader(Label("Player SFX settings"))) DrawPlayerImpactSettings(preferences, snapshot);
             }
             finally { ImGui.EndDisabled(); }
 
             Subsection("Enemy SFX based");
-            DrawEnemySfxHaptics();
+            DrawEnemySfxHaptics(preferences, snapshot, inPvpTab);
             ImGui.Spacing();
-            if (ImGui.CollapsingHeader(Label("Advanced combat settings"))) DrawCombatSpatialSettings();
+            if (ImGui.CollapsingHeader(Label("Advanced combat settings"))) DrawCombatSpatialSettings(preferences, snapshot);
         }
         finally { ImGui.EndDisabled(); ImGui.Unindent(); }
     }
 
-    private void DrawEnemySfxHaptics()
+    private void DrawEnemySfxHaptics(HapticPreferences preferences, HapticSettings snapshot, bool inPvpTab)
     {
-        var bosses = configuration.HapticBossEnabled;
-        if (ImGui.Checkbox(Label("Boss skills"), ref bosses))
-        { configuration.HapticBossEnabled = bosses; Changed(); }
-        Help("During duty boss fights, also includes NPC casting, warning cues and basic attacks.");
-        var regular = configuration.HapticRegularEnemyEnabled;
+        var bosses = !inPvpTab && preferences.HapticBossEnabled;
+        ImGui.BeginDisabled(inPvpTab);
+        try
+        {
+            if (ImGui.Checkbox(Label("Boss skills"), ref bosses))
+            { preferences.HapticBossEnabled = bosses; Changed(); }
+        }
+        finally { ImGui.EndDisabled(); }
+        Help(inPvpTab ? "Available in PvE." : "During duty boss fights, also includes NPC casting, warning cues and basic attacks.");
+        var regular = preferences.HapticRegularEnemyEnabled;
         if (ImGui.Checkbox(Label("Regular enemy skills"), ref regular))
-        { configuration.HapticRegularEnemyEnabled = regular; Changed(); }
-        Help("Excludes basic attacks. Enemies seen before a boss fight stay in this category.");
-        var hits = configuration.HapticHitReactions;
-        if (ImGui.Checkbox(Label("Player hit reactions"), ref hits))
-        { configuration.HapticHitReactions = hits; Changed(); }
-        Help("Includes basic attacks. Uses Enemy vibration strength.");
+        { preferences.HapticRegularEnemyEnabled = regular; Changed(); }
+        Help(inPvpTab ? "Follows hostile NPC skills. Excludes basic attacks." :
+            "Excludes basic attacks. Enemies seen before a boss fight stay in this category.");
+        var hits = !inPvpTab && preferences.HapticHitReactions;
+        ImGui.BeginDisabled(inPvpTab);
+        try
+        {
+            if (ImGui.Checkbox(Label("Player hit reactions"), ref hits))
+            { preferences.HapticHitReactions = hits; Changed(); }
+        }
+        finally { ImGui.EndDisabled(); }
+        Help(inPvpTab ? "Available in PvE." : "Includes basic attacks. Uses Enemy vibration strength.");
         ImGui.BeginDisabled(!bosses && !regular && !hits);
         try
         {
-            var strength = hapticSettings.EnemyStrength * 100;
+            var strength = snapshot.EnemyStrength * 100;
             if (ImGui.SliderFloat(Label("Enemy vibration strength"), ref strength, 0, 100, "%.0f%%"))
-            { configuration.HapticEnemyStrength = strength / 100; Changed(); }
-            Help("Also controls player hit reactions.");
+            { preferences.HapticEnemyStrength = strength / 100; Changed(); }
+            if (!inPvpTab) Help("Also controls player hit reactions.");
         }
         finally { ImGui.EndDisabled(); }
     }
 
-    private void DrawCombatSpatialSettings()
+    private void DrawCombatSpatialSettings(HapticPreferences preferences, HapticSettings snapshot)
     {
-        Help("Also affects enemy skills and player hit reactions.");
+        Help("Applies to all combat vibration.");
         Subsection("Spatial feedback");
-        var spatial = configuration.SpatialHaptics;
+        var spatial = preferences.SpatialHaptics;
         if (ImGui.Checkbox(Label("Spatial haptics"), ref spatial))
-        { configuration.SpatialHaptics = spatial; Changed(); }
+        { preferences.SpatialHaptics = spatial; Changed(); }
         Help("Uses your position and the camera's facing to balance the grips.");
 
         Subsection("Distance");
-        var distance = configuration.HapticDistanceFalloff;
+        var distance = preferences.HapticDistanceFalloff;
         if (ImGui.Checkbox(Label("Distance fade"), ref distance))
-        { configuration.HapticDistanceFalloff = distance; Changed(); }
+        { preferences.HapticDistanceFalloff = distance; Changed(); }
         Help("Sounds without a known position are skipped while enabled.");
         ImGui.BeginDisabled(!distance);
-        try { DrawHapticDistanceSettings(); }
+        try { DrawHapticDistanceSettings(preferences, snapshot); }
         finally { ImGui.EndDisabled(); }
     }
 
-    private void DrawPlayerImpactSettings()
+    private void DrawPlayerImpactSettings(HapticPreferences preferences, HapticSettings snapshot)
     {
-        ImGui.BeginDisabled(!configuration.SpatialHaptics);
+        ImGui.BeginDisabled(!preferences.SpatialHaptics);
         try
         {
-            var follow = configuration.HapticFollowImpact;
+            var follow = preferences.HapticFollowImpact;
             if (ImGui.Checkbox(Label("Follow skill impacts"), ref follow))
-            { configuration.HapticFollowImpact = follow; Changed(); }
+            { preferences.HapticFollowImpact = follow; Changed(); }
             Help("Steers cast and weapon vibration toward the skill's impact. Requires Spatial haptics.");
             ImGui.BeginDisabled(!follow);
             try
             {
-                var bias = hapticSettings.ImpactBias * 100;
+                var bias = snapshot.ImpactBias * 100;
                 if (ImGui.SliderFloat(Label("Impact bias"), ref bias, HapticSettings.MinimumImpactBias * 100, 100, "%.0f%%"))
-                { configuration.HapticImpactBias = bias / 100; Changed(); }
+                { preferences.HapticImpactBias = bias / 100; Changed(); }
                 Help("Higher values follow the impact more closely. Strength is unchanged.");
             }
             finally { ImGui.EndDisabled(); }
@@ -998,72 +1039,70 @@ internal sealed partial class SettingsUi : IDisposable
         finally { ImGui.EndDisabled(); }
     }
 
-    private void DrawScreenEffectHaptics()
+    private void DrawScreenEffectHaptics(HapticPreferences preferences)
     {
-        var enabled = configuration.HapticScreenEffects;
+        var enabled = preferences.HapticScreenEffects;
         if (ImGui.Checkbox(Label("Enable screen effect haptics"), ref enabled))
-        { configuration.HapticScreenEffects = enabled; Changed(); }
-        Help("Follows camera shake, blur and color-fringe effects. Filters known repeating motion. Pauses in PvP.");
+        { preferences.HapticScreenEffects = enabled; Changed(); }
+        Help("Follows camera shake, blur and color-fringe effects. Filters known repeating motion.");
         ImGui.BeginDisabled(!enabled);
         try
         {
-            var strength = hapticSettings.ScreenStrength * 100;
+            var strength = HapticSettings.NormalizeStrength(preferences.HapticScreenStrength) * 100;
             if (ImGui.SliderFloat(Label("Screen effect vibration strength"), ref strength, 0, 100, "%.0f%%"))
-            { configuration.HapticScreenStrength = strength / 100; Changed(); }
+            { preferences.HapticScreenStrength = strength / 100; Changed(); }
         }
         finally { ImGui.EndDisabled(); }
     }
 
-    private void DrawFootstepHaptics()
+    private void DrawFootstepHaptics(HapticPreferences preferences)
     {
-        var footsteps = configuration.FootstepAmplifier;
+        var footsteps = preferences.FootstepAmplifier;
         if (ImGui.Checkbox(Label("Amplify native footstep vibration"), ref footsteps))
-        { configuration.FootstepAmplifier = footsteps; Changed(); }
+        { preferences.FootstepAmplifier = footsteps; Changed(); }
         Help("Amplifies existing footsteps while unmounted. Requires USB and in-game vibration.");
         ImGui.BeginDisabled(!footsteps);
         try
         {
-            var multiplier = hapticSettings.FootstepMultiplier * 100;
+            var multiplier = HapticSettings.NormalizeFootstepMultiplier(preferences.FootstepMultiplier) * 100;
             if (ImGui.SliderFloat(Label("Footstep vibration"), ref multiplier, 100, HapticSettings.MaximumFootstepMultiplier * 100, "%.0f%%"))
-            { configuration.FootstepMultiplier = multiplier / 100; Changed(); }
+            { preferences.FootstepMultiplier = multiplier / 100; Changed(); }
             Help("100% is native strength. Mount and speaker effects are unaffected.");
         }
         finally { ImGui.EndDisabled(); }
         ImGui.TextDisabled(T("Native footstep strength varies by race."));
     }
 
-    private void DrawHapticDistanceSettings()
+    private void DrawHapticDistanceSettings(HapticPreferences preferences, HapticSettings snapshot)
     {
-        var origin = (int)hapticSettings.DistanceOrigin;
+        var origin = (int)snapshot.DistanceOrigin;
         if (ImGui.Combo(Label("Distance origin"), ref origin, uiText.Options("Character (recommended)\0Camera\0")))
-        { configuration.HapticDistanceSource = (HapticDistanceOrigin)origin; Changed(); }
-        var automatic = configuration.HapticAutomaticDistance;
-        var snapshot = hapticSettings;
+        { preferences.HapticDistanceSource = (HapticDistanceOrigin)origin; Changed(); }
+        var automatic = preferences.HapticAutomaticDistance;
         var fromCamera = snapshot.DistanceOrigin == HapticDistanceOrigin.Camera;
         Help(fromCamera
             ? "Uses the camera's distance to the sound. Zoom affects the fade."
             : "Uses your character's distance to the sound, regardless of zoom.");
         if (ImGui.Checkbox(Label("Use recommended distance fade"), ref automatic))
-        { configuration.HapticAutomaticDistance = automatic; Changed(); }
+        { preferences.HapticAutomaticDistance = automatic; Changed(); }
         Help(fromCamera
             ? F("Adds camera distance to the {0:F0}–{1:F0} yalm range.", HapticSettings.RecommendedNearDistance, HapticSettings.RecommendedFarDistance)
             : F("Full strength within {0:F0} yalms; silent at {1:F0}.", HapticSettings.RecommendedNearDistance, HapticSettings.RecommendedFarDistance));
         ImGui.BeginDisabled(automatic);
         try
         {
-            snapshot = hapticSettings;
             var near = snapshot.NearDistance;
             var far = snapshot.FarDistance;
             if (ImGui.SliderFloat(Label("Full strength within (yalms)"), ref near, 0, far - 1, "%.1f"))
             {
-                if (fromCamera) configuration.HapticNearDistance = near;
-                else configuration.HapticCharacterNearDistance = near;
+                if (fromCamera) preferences.HapticNearDistance = near;
+                else preferences.HapticCharacterNearDistance = near;
                 Changed();
             }
             if (ImGui.SliderFloat(Label("Fade to zero at (yalms)"), ref far, near + 1, 100, "%.1f"))
             {
-                if (fromCamera) configuration.HapticFarDistance = far;
-                else configuration.HapticCharacterFarDistance = far;
+                if (fromCamera) preferences.HapticFarDistance = far;
+                else preferences.HapticCharacterFarDistance = far;
                 Changed();
             }
         }

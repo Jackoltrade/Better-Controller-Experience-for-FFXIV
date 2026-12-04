@@ -85,7 +85,7 @@ internal static unsafe class ScreenObserverActivationChecks
                 "Optional binding failure poisoned base capture or enabled a hook during preparation");
             var count = scans.Count;
             if (sourceType != null) type.GetMethod("SetTracing")!.Invoke(owner, new object[] { true });
-            type.GetMethod("UpdateMotion", Hidden)!.Invoke(owner, new object[] { true, true });
+            type.GetMethod("UpdateMotion", Hidden)!.Invoke(owner, new object[] { true });
             check(scans.Count == count && (sourceType == null || type.GetField("timing", Hidden)!.GetValue(owner) != null),
                 "First tracing/motion activation retried unsupported scanning or lost independent recording");
             // Stop without filesystem work; this fixture checks preparation/activation, not archive IO.

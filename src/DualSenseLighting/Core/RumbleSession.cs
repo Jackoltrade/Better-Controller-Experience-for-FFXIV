@@ -130,8 +130,8 @@ public sealed class RumbleSession : IDisposable
         // Bluetooth onset and steering must use the same consumed side sample.
         // The scalar handoff may arrive a tick before or after those sides.
         if (current.BluetoothRumble && stereo is { } measured) peak = Math.Max(measured.Left, measured.Right);
-        if (!active || slot < 0 || !UsesRumble)
-        { StopMotors(); settings = null; return; }
+        if (!active || !current.ProfileActive || slot < 0 || !UsesRumble)
+        { ResetProfile(); return; }
         if (!ReferenceEquals(settings, current))
         { pulse.Reset(); settings = current; leftBalance = rightBalance = 1; steeringPeak = 0; }
         var strength = float.IsFinite(current.RumbleStrength) ? Math.Clamp(current.RumbleStrength, 0, 1) : 0.5f;
@@ -185,6 +185,7 @@ public sealed class RumbleSession : IDisposable
             motors = RumbleMotors.Merge(default, motors, screen).WithBalance(current.BluetoothMotorBalance);
             screen = default;
         }
+        if (!current.ProfileActive) { ResetProfile(); return; }
         if (motors == sent && screen == sentScreen) return;
         if (!devices.SetVibration(slot, motors, screen))
         { StopMotors(); Volatile.Write(ref slot, -1); nextScan = seconds + 1; return; }
@@ -203,7 +204,9 @@ public sealed class RumbleSession : IDisposable
         leftBalance = rightBalance = 1; steeringPeak = 0;
     }
 
+    internal void ResetProfile() { StopMotors(); settings = null; }
+
     public void Release()
-    { StopMotors(); Volatile.Write(ref slot, -1); Volatile.Write(ref usesRumble, 0); settings = null; }
+    { ResetProfile(); Volatile.Write(ref slot, -1); Volatile.Write(ref usesRumble, 0); }
     public void Dispose() => Release();
 }

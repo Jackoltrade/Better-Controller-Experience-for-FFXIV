@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading;
 using Dalamud.Hooking;
 using Dalamud.Plugin.Services;
 using DualSenseLighting.Core;
@@ -35,6 +36,7 @@ internal sealed unsafe class XInputRumble : IRumbleDevices, IDisposable
     [ThreadStatic] private static bool forwarding;
     private readonly Func<bool> foreground;
     private bool disposed;
+    private HapticProfileSession? profile;
 
     public XInputRumble(IGameInteropProvider interop, Func<bool> foreground)
     {
@@ -69,6 +71,8 @@ internal sealed unsafe class XInputRumble : IRumbleDevices, IDisposable
         }
     }
 
+    internal void SetProfile(HapticProfileSession? session) => Volatile.Write(ref profile, session);
+
     public bool IsConnected(int slot)
     {
         Initialize();
@@ -84,7 +88,7 @@ internal sealed unsafe class XInputRumble : IRumbleDevices, IDisposable
         lock (sync)
         {
             game[slot] = new(vibration->Low, vibration->High);
-            var allowed = !disposed && foreground();
+            var allowed = !disposed && foreground() && Volatile.Read(ref profile)?.Active != false;
             var merged = RumbleMotors.Merge(game[slot], allowed ? plugin[slot] : default, allowed ? screen[slot] : default);
             var output = new Vibration { Low = merged.Low, High = merged.High };
             forwarding = true;
@@ -101,7 +105,7 @@ internal sealed unsafe class XInputRumble : IRumbleDevices, IDisposable
         lock (sync)
         {
             if (disposed) return false;
-            var allowed = foreground();
+            var allowed = foreground() && Volatile.Read(ref profile)?.Active != false;
             plugin[slot] = allowed ? motors : default;
             screen[slot] = allowed ? screenMotors : default;
             var merged = RumbleMotors.Merge(game[slot], plugin[slot], screen[slot]);

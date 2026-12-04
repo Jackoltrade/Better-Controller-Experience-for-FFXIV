@@ -73,11 +73,14 @@ internal sealed unsafe class GameLimitBreak : IDisposable
     // Only called on Dalamud's framework thread; callbacks see immutable actor identity.
     public LimitBreakState Read(IPlayerCharacter? player, uint territory, bool pvp, double time, bool active)
     {
-        var value = *(LimitBreakGauge*)gauge;
-        var available = active && player is not null && value.Valid && (value.IsPvP != 0) == pvp;
-        tracker.SetActor(player?.Address ?? 0, player?.EntityId ?? 0, territory, player?.ClassJob.RowId ?? 0, pvp, available);
-        if (!available) return LimitBreakState.Empty;
-        return tracker.Sample(value, player!.IsCasting, player.CastActionType, player.CastActionId, time);
+        var value = active && player != null ? *(LimitBreakGauge*)gauge : default;
+        if (player == null || !value.Valid || (value.IsPvP != 0) != pvp)
+        {
+            tracker.SetActor(0, 0, 0, 0, false, false);
+            return LimitBreakState.Empty;
+        }
+        tracker.SetActor(player.Address, player.EntityId, territory, player.ClassJob.RowId, pvp, true);
+        return tracker.Sample(value, player.IsCasting, player.CastActionType, player.CastActionId, time);
     }
 
     private void Receive(uint casterEntityId, nint caster, nint targetPosition, LimitBreakActionHeader* header,

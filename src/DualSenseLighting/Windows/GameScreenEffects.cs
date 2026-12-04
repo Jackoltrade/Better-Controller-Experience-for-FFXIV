@@ -243,17 +243,16 @@ internal sealed class GameScreenEffects : IDisposable
         }
     }
 
-    // Framework thread publishes permission/context, never stale pre-tick offsets.
+    // The framework publishes zone and focus permission. Native callbacks recheck focus before using it.
     public void Update(bool permitted)
     {
         if (Volatile.Read(ref disposed) != 0) return;
         Volatile.Write(ref allowed, permitted ? 1 : 0);
-        var foreground = Native.IsCurrentProcessForeground();
-        UpdateMotion(permitted, foreground);
+        UpdateMotion(permitted);
 #if BCEF_DIAGNOSTICS
-        sourceObserver?.SetActive(permitted && Volatile.Read(ref timing) != null && foreground);
+        sourceObserver?.SetActive(permitted && Volatile.Read(ref timing) != null);
 #endif
-        var active = permitted && foreground && (output.ScreenEffectsActive
+        var active = permitted && (output.ScreenEffectsActive
 #if BCEF_DIAGNOSTICS
             || Volatile.Read(ref timing) != null
 #endif
@@ -296,13 +295,13 @@ internal sealed class GameScreenEffects : IDisposable
         }
     }
 
-    private void UpdateMotion(bool permitted, bool foreground)
+    private void UpdateMotion(bool permitted)
     {
 #if BCEF_DIAGNOSTICS
         var recording = Volatile.Read(ref timing)?.Sources;
 #endif
         var filtering = output.ScreenEffectsActive;
-        var active = permitted && foreground && (filtering
+        var active = permitted && (filtering
 #if BCEF_DIAGNOSTICS
             || recording != null
 #endif
@@ -416,13 +415,11 @@ internal sealed class GameScreenEffects : IDisposable
         var post = Pointer(postGlobal);
         var camera = Pointer(cameraGlobal);
         Span<byte> parameters = stackalloc byte[0x364];
-        Span<byte> offsets = stackalloc byte[0x40];
-        Span<byte> indexBytes = stackalloc byte[4];
+        Span<byte> offsets = stackalloc byte[0x44];
         if (manager != camera || !ValidObject(post) || !ValidObject(camera) || !Copy(post + 0x4470, parameters) || !Copy(camera + 0x10, offsets) ||
-            !Copy(camera + 0x50, indexBytes) ||
             post != Pointer(postGlobal) || camera != Pointer(cameraGlobal))
         { epoch.Shake.Reset(); epoch.ScriptedShake.Reset(); Volatile.Write(ref error, "Waiting for screen effect state."); return null; }
-        var index = BinaryPrimitives.ReadInt32LittleEndian(indexBytes);
+        var index = BinaryPrimitives.ReadInt32LittleEndian(offsets[0x40..]);
         var sceneCamera = index is >= 0 and < 14 ? Pointer(camera + 0x58 + index * 8) : 0;
         if (!ValidObject(sceneCamera))
         { epoch.Shake.Reset(); epoch.ScriptedShake.Reset(); Volatile.Write(ref error, "Waiting for active screen camera."); return null; }
@@ -436,7 +433,7 @@ internal sealed class GameScreenEffects : IDisposable
             epoch.Camera = camera; epoch.SceneCamera = sceneCamera;
         }
         var floats = MemoryMarshal.Cast<byte, float>(parameters);
-        var vectors = MemoryMarshal.Cast<byte, float>(offsets);
+        var vectors = MemoryMarshal.Cast<byte, float>(offsets[..0x40]);
         var now = Stopwatch.GetTimestamp();
         // The renderer sums both scene-manager offset pairs. The independent
         // LowCut producer has already modified the active camera's base pose.

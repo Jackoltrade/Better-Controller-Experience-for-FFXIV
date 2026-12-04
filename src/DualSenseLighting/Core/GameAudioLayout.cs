@@ -380,6 +380,13 @@ public static unsafe class GameAudioLayout
             Volatile.Write(ref enemies, next);
         }
 
+        // The framework refreshes draw children in the same order as the published roster.
+        internal PlayerIdentity? EnemyAt(int index, EnemyActor actor)
+        {
+            var roster = Volatile.Read(ref enemies);
+            return (uint)index < (uint)roster.Length && roster[index].Actor == actor ? roster[index].Identity : null;
+        }
+
         public PlayerIdentity? ResolveCaster(nint actor, nint drawObject)
         {
             var local = Player;

@@ -91,6 +91,7 @@ public sealed class SfxLoudness
         while (true)
         {
             var before = Volatile.Read(ref state);
+            if ((uint)before == 0) return 0;
             var after = (long)((ulong)before & 0xffffffff00000000UL);
             if (Interlocked.CompareExchange(ref state, after, before) == before)
                 return BitConverter.UInt32BitsToSingle((uint)before);

@@ -1,12 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #nullable enable
 using System;
+using System.Threading;
 
 namespace DualSenseLighting.Core;
 
 public enum HapticDistanceOrigin { Character, Camera }
 public enum EnemySoundKind { None, Boss, Regular }
 public enum HapticRoute { None, Native, Original, MissingPosition, MissingListener, SpatialUnavailable, Spatial, DistanceCutoff, NativeFootstep, Animation }
+
+// Runtime lifetime shared by the framework, worker and in-flight audio blocks.
+internal sealed class HapticProfileSession
+{
+    private int retired;
+    private int rumbleTest;
+    private long enableCueDeadline;
+    internal bool Active => Volatile.Read(ref retired) == 0;
+    internal void Retire() => Volatile.Write(ref retired, 1);
+    internal void QueueRumbleTest(int request) => Interlocked.Exchange(ref rumbleTest, request);
+    internal int TakeRumbleTest() => Interlocked.Exchange(ref rumbleTest, 0);
+    internal void SetEnableCueDeadline(long deadline) => Interlocked.Exchange(ref enableCueDeadline, deadline);
+    internal bool TakeEnableCue(long now) => Interlocked.Exchange(ref enableCueDeadline, 0) > now;
+}
 
 public sealed record HapticSettings(bool Enabled = false, float Strength = 0.25f,
     bool Spatial = false, bool DistanceFalloff = true,
@@ -24,6 +39,8 @@ public sealed record HapticSettings(bool Enabled = false, float Strength = 0.25f
     // blocks cannot cross a backend switch. Configuration snapshots leave this off.
     internal bool RegularRumble { get; init; }
     internal bool BluetoothRumble { get; init; }
+    internal HapticProfileSession? Profile { get; init; }
+    internal bool ProfileActive => Profile?.Active != false;
     public const float MinimumImpactBias = 0.25f;
     public const float DefaultBluetoothMotorBalance = 0.85f;
     public const float RecommendedNearDistance = 3;
@@ -31,7 +48,11 @@ public sealed record HapticSettings(bool Enabled = false, float Strength = 0.25f
     public const float MaximumFootstepMultiplier = 6;
     public bool EnemiesEnabled => BossEnabled || RegularEnemyEnabled;
     public bool CombatEnabled => Enabled || EnemiesEnabled || HitReactions;
-    public bool NeedsAudio => CombatEnabled || FootstepAmplifier || ScreenEffects;
+    public bool NeedsAudio => ProfileActive && (CombatEnabled || FootstepAmplifier || ScreenEffects);
+
+    internal static float NormalizeStrength(float value) => float.IsFinite(value) ? Math.Clamp(value, 0, 1) : 0.25f;
+    internal static float NormalizeFootstepMultiplier(float value) =>
+        float.IsFinite(value) ? Math.Clamp(value, 1, MaximumFootstepMultiplier) : 1.5f;
 
     public HapticSettings Normalize()
     {
@@ -43,16 +64,16 @@ public sealed record HapticSettings(bool Enabled = false, float Strength = 0.25f
         {
             OutputMode = Enum.IsDefined(OutputMode) ? OutputMode : HapticOutputMode.Automatic,
             RumbleController = Math.Clamp(RumbleController, -1, 3),
-            Strength = float.IsFinite(Strength) ? Math.Clamp(Strength, 0, 1) : 0.25f,
-            EnemyStrength = float.IsFinite(EnemyStrength) ? Math.Clamp(EnemyStrength, 0, 1) : 0.25f,
-            ScreenStrength = float.IsFinite(ScreenStrength) ? Math.Clamp(ScreenStrength, 0, 1) : 0.25f,
+            Strength = NormalizeStrength(Strength),
+            EnemyStrength = NormalizeStrength(EnemyStrength),
+            ScreenStrength = NormalizeStrength(ScreenStrength),
             RumbleStrength = float.IsFinite(RumbleStrength) ? Math.Clamp(RumbleStrength, 0, 1) : 0.5f,
             RumblePulseMilliseconds = Math.Clamp(RumblePulseMilliseconds, RumblePulse.MinimumMilliseconds, RumblePulse.MaximumMilliseconds),
             BluetoothMotorBalance = float.IsFinite(BluetoothMotorBalance) ? Math.Clamp(BluetoothMotorBalance, -1, 1) : DefaultBluetoothMotorBalance,
             NearDistance = near,
             FarDistance = far,
             ImpactBias = float.IsFinite(ImpactBias) ? Math.Clamp(ImpactBias, MinimumImpactBias, 1) : MinimumImpactBias,
-            FootstepMultiplier = float.IsFinite(FootstepMultiplier) ? Math.Clamp(FootstepMultiplier, 1, MaximumFootstepMultiplier) : 1.5f,
+            FootstepMultiplier = NormalizeFootstepMultiplier(FootstepMultiplier),
             DistanceOrigin = DistanceOrigin is HapticDistanceOrigin.Character or HapticDistanceOrigin.Camera
                 ? DistanceOrigin : HapticDistanceOrigin.Character,
         };

@@ -118,12 +118,15 @@ public static class HapticSpatializer
             stereoMatrix.Length != samples.Length / 256 * 2) return false;
         output.Clear();
         var channels = samples.Length / 256;
+        Span<float> combined = stackalloc float[channels];
+        for (var channel = 0; channel < channels; channel++)
+            combined[channel] = stereoMatrix[channel] + stereoMatrix[channels + channel];
         for (var frame = 0; frame < 256; frame++)
         {
+            var input = samples.Slice(frame * channels, channels);
             var mono = 0f;
-            for (var channel = 0; channel < channels; channel++)
-                mono += samples[frame * channels + channel] *
-                    (stereoMatrix[channel] + stereoMatrix[channels + channel]) * 0.5f;
+            for (var channel = 0; channel < input.Length; channel++)
+                mono += input[channel] * combined[channel] * 0.5f;
             var left = mono * spatial.Left; var right = mono * spatial.Right;
             if (!float.IsFinite(left) || !float.IsFinite(right) || MathF.Abs(left) > 16 || MathF.Abs(right) > 16)
             { output.Clear(); return false; }

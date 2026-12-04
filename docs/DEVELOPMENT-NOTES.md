@@ -752,7 +752,7 @@ a new setting, the lights remain off instead of freezing at the last custom fram
 1. Disable the older **Steam Lighting Guard** plugin. This replacement refuses to
    load alongside it to avoid two guards changing the same reports.
 2. In `/xlsettings` → Experimental → Dev Plugin Locations, add the DLL:
-   `<your checkout>\artifacts\plugin\DualSenseLighting.dll`.
+   `<your checkout>\artifacts\dev-plugin\DualSenseLighting.dll`.
 3. Save, then enable **Better controller experience for FFXIV** in `/xlplugins` → Dev Tools.
 4. Run `/bcef`.
 
@@ -764,7 +764,7 @@ It keeps the `DualSenseLighting.dll` assembly and internal plugin ID so existing
 saved settings and dev-plugin paths continue to work after the rename.
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1 -Probe
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1 -Development -Probe
 ```
 
 The script discovers local XIVLauncherCN/XIVLauncher API 15 libraries. Override
@@ -968,7 +968,9 @@ arrays cover the entire object table and grow with it; no truncated ancestor
 snapshot is used. The existing selector resolves baseline hostile regulars and
 native boss helpers/summons; the tracker then publishes BossEncounter or the
 remembered Regular category. Queued sounds cannot cross a role/entity/scene
-identity replacement. Output publication remains foreground/PvE-only.
+identity replacement. Boss encounter routing remains foreground/PvE-only. PvP
+uses the regular skill route for independent NPC combatants classified as enemies
+by the game.
 
 GameAudioLayout.FindEnemy bypasses action/release/marker tests only for an exact
 BossEncounter NPC identity. Pool generation, native ID, resource, owner and roster

@@ -46,7 +46,8 @@ internal static unsafe class OwnerLifecycleChecks
             () => { if (ProductionBoundaryChecks.Diagnostics(plugin)) CheckSourceObserverLifecycle(check, plugin); },
             () => CheckRotationObserverLifecycle(check, plugin), () => CheckMotionSessionAndGuard(check, plugin),
             () => CheckMotionFilterPermission(check, plugin), () => CheckFirstCameraFilter(check, plugin),
-            () => CheckXInputDispose(check, plugin), () => CheckWorkerFinally(check, plugin),
+            () => CheckXInputDispose(check, plugin), () => CheckRetiredXInputProfile(check, plugin),
+            () => CheckWorkerFinally(check, plugin),
             () => CheckPluginShutdown(check, plugin),
         })
             try { run(); } catch (Exception error) { errors.Add(error); }
@@ -546,21 +547,21 @@ internal static unsafe class OwnerLifecycleChecks
         foreach (var name in new[] { "producer", "rotationSetter", "positionSetter", "reset" })
             Set(observerType, observer, name, Hook(Field(observerType, name).FieldType, () => { }, () => { }, () => { }));
         Set(type, owner, "motionObserver", observer);
-        Invoke(type, owner, "UpdateMotion", true, true);
+        Invoke(type, owner, "UpdateMotion", true);
         var session = Field(type, "motionSession").GetValue(owner)!;
         var sessionType = session.GetType();
         check(Field(sessionType, "Filter").GetValue(session) != null &&
             (!ProductionBoundaryChecks.Diagnostics(plugin) || Field(sessionType, "Recording").GetValue(session) == null) && (int)Field(observerType, "enabled").GetValue(observer)! == 1,
             "Normal screen filtering required recording or failed to activate its fixed matcher");
-        Invoke(type, owner, "UpdateMotion", true, false);
+        Invoke(type, owner, "UpdateMotion", false);
         check(Field(type, "motionSession").GetValue(owner) == null &&
             !(bool)sessionType.GetProperty("Active", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(session)! &&
             (int)Field(observerType, "enabled").GetValue(observer)! == 0,
             "Background state retained active filter callbacks or a live session");
-        Invoke(type, owner, "UpdateMotion", true, true);
+        Invoke(type, owner, "UpdateMotion", true);
         check(Field(type, "motionSession").GetValue(owner) != null,
             "Foreground return failed to resume fixed-pattern observation");
-        Invoke(type, owner, "UpdateMotion", false, true);
+        Invoke(type, owner, "UpdateMotion", false);
         check(Field(type, "motionSession").GetValue(owner) == null && (int)Field(observerType, "enabled").GetValue(observer)! == 0,
             "Invalid character/duty permission kept filter observation running");
     }
@@ -701,6 +702,41 @@ internal static unsafe class OwnerLifecycleChecks
         check(order.Count == 2 && Restored.Count == 3, "Repeated actual XInput disposal repeated output or hook actions");
     }
 
+    private static void CheckRetiredXInputProfile(Action<bool, string> check, Assembly plugin)
+    {
+        var type = PluginType(plugin, "Windows.XInputRumble");
+        var interopType = type.GetConstructors()[0].GetParameters()[0].ParameterType;
+        Action? onForegroundCheck = null;
+        var xinput = New(type, Interop(interopType, _ => throw new NotSupportedException()),
+            (Func<bool>)(() => { onForegroundCheck?.Invoke(); return true; }));
+        var hookType = Field(type, "hooks").FieldType.GenericTypeArguments[0];
+        var hook = Hook(hookType, () => { });
+        Set(hookType, hook, "address", (nint)(delegate* unmanaged<uint, nint, uint>)&OriginalRumble);
+        Set(hookType, hook, "<IsDisposed>k__BackingField", true);
+        var profile = New(PluginType(plugin, "Core.HapticProfileSession"));
+        Invoke(type, xinput, "SetProfile", profile);
+        var extra = (Array)Field(type, "plugin").GetValue(xinput)!;
+        extra.SetValue(New(extra.GetType().GetElementType()!, (ushort)1000, (ushort)2000), 0);
+        var vibration = stackalloc ushort[2] { 11, 22 };
+        var callback = type.GetMethod("ApplyGame", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var pointer = Pointer.Box(vibration, callback.GetParameters()[2].ParameterType);
+        Restored.Clear();
+        callback.Invoke(xinput, new[] { hook, (object)0u, pointer });
+        onForegroundCheck = () => Invoke(profile.GetType(), profile, "Retire");
+        callback.Invoke(xinput, new[] { hook, (object)0u, pointer });
+
+        var next = New(profile.GetType());
+        Invoke(type, xinput, "SetProfile", next);
+        onForegroundCheck = () => Invoke(next.GetType(), next, "Retire");
+        ((IList)Field(type, "hooks").GetValue(xinput)!).Add(hook);
+        var motors = New(extra.GetType().GetElementType()!, (ushort)16000, (ushort)32000);
+        var motorType = motors.GetType();
+        type.GetMethod("SetVibration", [typeof(int), motorType, motorType])!
+            .Invoke(xinput, [0, motors, New(motorType, (ushort)0, (ushort)0)]);
+        check(Restored.SequenceEqual(new[] { (0u, (ushort)1000, (ushort)2000), (0u, (ushort)11, (ushort)22), (0u, (ushort)11, (ushort)22) }),
+            "A game or worker XInput call mixed plugin motors after the profile retired during the foreground check");
+    }
+
     private static object Rumble(Assembly plugin, Action stop)
     {
         var type = PluginType(plugin, "Core.RumbleSession");
@@ -775,7 +811,7 @@ internal static unsafe class OwnerLifecycleChecks
         var config = New(PluginType(plugin, "Configuration"));
         Invoke(config.GetType(), config, "CompleteSetup", true, true);
         Set(type, instance, "settings", Invoke(config.GetType(), config, "Snapshot", true));
-        Set(type, instance, "hapticSettings", Invoke(config.GetType(), config, "HapticsSnapshot", true));
+        Set(type, instance, "hapticSettings", Invoke(config.GetType(), config, "HapticsSnapshot", true, false));
         Set(type, instance, "configuration", config); Set(type, instance, "setupReady", true); Set(type, instance, "windowOpen", true);
         Set(type, instance, "framework", framework); Set(type, instance, "pluginInterface", pi); Set(type, instance, "commands", commands);
         Set(type, instance, "commandRegistered", true); Set(type, instance, "log", log);

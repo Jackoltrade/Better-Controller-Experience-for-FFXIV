@@ -154,6 +154,7 @@ internal static class HapticConfigurationChecks
                 "Reapplying the current feature state reported a change");
         }
         CheckLegacyPatternPreferences(check);
+        CheckPvpPreferences(check);
         commands.HapticEnabled = false;
         commands.CombatHaptics = false;
         commands.Language = UiLanguage.Chinese;
@@ -166,6 +167,76 @@ internal static class HapticConfigurationChecks
         commands.CombatHaptics = false;
         commands.ResetLightingToDefaults();
         check(!commands.HapticEnabled && !commands.CombatHaptics, "Resetting lighting changed a haptic group switch");
+    }
+
+    private static void CheckPvpPreferences(Action<bool, string> check)
+    {
+        var config = JsonSerializer.Deserialize<Configuration>("{}")!;
+        config.FootstepAmplifier = config.HapticHitReactions = true;
+        var pveHaptics = config.HapticsSnapshot();
+        check(config.HapticsSnapshot(inPvp: true) == pveHaptics with
+                { BossEnabled = false, HitReactions = false },
+            "The usual profile did not allow only regular enemy haptics in PvP");
+
+        var legacy = JsonSerializer.Deserialize<Configuration>("{\"PauseScreenEffectsInPvp\":true,\"FootstepAmplifier\":true}")!;
+        check(legacy.MigratePvpHaptics() && legacy.UsePvpHaptics && !legacy.MigratePvpHaptics() &&
+            legacy.HapticsSnapshot(inPvp: true) is { Enabled: true, ScreenEffects: false, FootstepAmplifier: true } &&
+            legacy.HapticsSnapshot().ScreenEffects, "Migrating old pauses lost the PvP selection or changed PvE");
+
+        var previousProfile = JsonSerializer.Deserialize<Configuration>(
+            "{\"UsePvpHaptics\":true,\"HapticOutput\":2,\"PvpHaptics\":{\"PlayerSfx\":false,\"PlayerStrength\":0.55,\"ScreenEffects\":true,\"ScreenStrength\":0.4,\"FootstepAmplifier\":true,\"FootstepMultiplier\":2}}")!;
+        check(previousProfile.MigratePvpHaptics() && !previousProfile.MigratePvpHaptics() &&
+            previousProfile.HapticsSnapshot(inPvp: true) is { Enabled: false, Strength: 0.55f, ScreenStrength: 0.4f,
+                FootstepAmplifier: true, FootstepMultiplier: 2, OutputMode: HapticOutputMode.XInput },
+            "Migrating an older PvP profile lost its saved controls or inherited output choice");
+
+        config.PvpHaptics = config.CreatePvpHaptics();
+        config.PvpHaptics.HapticStrength = 0.55f;
+        config.PvpHaptics.CharacterHaptics = false;
+        config.PvpHaptics.HapticScreenStrength = 0.4f;
+        config.PvpHaptics.FootstepMultiplier = 2;
+        config.PvpHaptics.HapticOutput = HapticOutputMode.DualSense;
+        config.PvpHaptics.SpatialHaptics = false;
+        config.UsePvpHaptics = true;
+        config = JsonSerializer.Deserialize<Configuration>(JsonSerializer.Serialize(config))!;
+        var pvp = config.HapticsSnapshot(inPvp: true);
+        check(pvp is { Enabled: false, Strength: 0.55f, ScreenEffects: true, ScreenStrength: 0.4f,
+                FootstepAmplifier: true, FootstepMultiplier: 2, BossEnabled: false, RegularEnemyEnabled: true, HitReactions: false,
+                OutputMode: HapticOutputMode.DualSense, Spatial: false } &&
+            config.HapticsSnapshot() == pveHaptics, "The saved PvP profile did not apply independently of PvE");
+        check(!config.HapticsSnapshot(requireSetup: true, inPvp: true).NeedsAudio,
+            "The PvP profile bypassed setup consent");
+        config.PvpHaptics!.HapticRegularEnemyEnabled = false;
+        check(!config.HapticsSnapshot(inPvp: true).CombatEnabled && config.HapticsSnapshot().RegularEnemyEnabled,
+            "Disabling NPC skill haptics in the PvP profile affected the ordinary profile or left combat active");
+        config.PvpHaptics.HapticRegularEnemyEnabled = true;
+        config.PvpHaptics.CombatHaptics = false;
+        check(!config.HapticsSnapshot(inPvp: true).RegularEnemyEnabled,
+            "The PvP combat switch did not disable NPC skill haptics");
+        config.PvpHaptics.CombatHaptics = true;
+        config.PvpHaptics.HapticEnabled = false;
+        check(!config.HapticsSnapshot(inPvp: true).NeedsAudio && config.HapticsSnapshot().NeedsAudio,
+            "The PvP master switch did not act independently of PvE");
+        config.PvpHaptics.HapticEnabled = true;
+
+        config.UsePvpHaptics = false;
+        check(config.HapticsSnapshot(inPvp: true).ScreenStrength == pveHaptics.ScreenStrength,
+            "Disabling the profile did not return PvP to the usual strength");
+        config.UsePvpHaptics = true;
+        check(config.HapticsSnapshot(inPvp: true) == pvp, "Re-enabling the PvP profile lost its preferences");
+        check(config.SetFeature(ControllerFeature.PlayerSfx, FeatureSwitch.On, inPvp: true) &&
+            config.SetFeature(ControllerFeature.Footsteps, FeatureSwitch.Off, inPvp: true) &&
+            config.IsFeatureEnabled(ControllerFeature.PlayerSfx, inPvp: true) &&
+            config.HapticsSnapshot(inPvp: true) is { Enabled: true, FootstepAmplifier: false } &&
+            config.HapticsSnapshot() == pveHaptics, "Feature commands changed the wrong profile in PvP");
+        config.ResetLightingToDefaults();
+        check(config.UsePvpHaptics && config.PvpHaptics?.HapticScreenStrength == 0.4f, "Lighting reset changed the PvP haptics profile");
+        config.ResetPvpHapticsToDefaults();
+        check(config.UsePvpHaptics && config.HapticsSnapshot() == pveHaptics &&
+            config.HapticsSnapshot(inPvp: true) == new Configuration().HapticsSnapshot(inPvp: true),
+            "PvP reset changed ordinary haptics or hid the PvP tab");
+        config.ResetHapticsToDefaults();
+        check(config.UsePvpHaptics && config.PvpHaptics != null, "Resetting ordinary haptics hid the PvP tab");
     }
 
     private static void CheckLegacyPatternPreferences(Action<bool, string> check)

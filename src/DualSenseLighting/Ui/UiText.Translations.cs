@@ -140,7 +140,7 @@ internal sealed partial class UiText
         ["Advanced combat settings"] = ("战斗振动高级设置", "戦闘振動の詳細設定"),
         ["Player SFX settings"] = ("我的音效设置", "自分の効果音の設定"),
         ["Also controls player hit reactions."] = ("也会调整挨打时的振动。", "被ダメージ時の振動にも適用します。"),
-        ["Also affects enemy skills and player hit reactions."] = ("也会影响敌方技能和挨打时的振动。", "敵のスキルや被ダメージ時の振動にも適用します。"),
+        ["Applies to all combat vibration."] = ("适用于所有战斗振动。", "すべての戦闘振動に適用します。"),
         ["Uses your position and the camera's facing to balance the grips."] = ("以你的角色为中心，按镜头朝向分配左右手的振动强度。", "キャラクターの位置とカメラの向きで、左右の振動を調整します。"),
         ["Steers cast and weapon vibration toward the skill's impact. Requires Spatial haptics."] = ("让施法和武器的振动偏向技能命中的位置，需要开启方位振动。", "詠唱や武器の振動をスキルの着弾方向に寄せます。音の方向を反映する設定が必要です。"),
         ["Sounds without a known position are skipped while enabled."] = ("开启后，找不到音源位置的音效会被跳过。", "オンの間は、位置が分からない音を除外します。"),
@@ -150,9 +150,16 @@ internal sealed partial class UiText
         ["Enemy haptics: active"] = ("敌方振动：运行中", "敵の振動：動作中"),
 #endif
         ["Screen effects"] = ("画面特效", "画面エフェクト"),
+        ["PvP Haptics"] = ("PvP 振动", "PvPの振動"),
+        ["Use different settings in PvP"] = ("在 PvP 中使用单独设置", "PvPでは別の設定を使う"),
+        ["These settings apply only in PvP areas."] = ("这些设置仅在 PvP 区域生效。", "この設定はPvPエリアでのみ有効です。"),
+        ["Reset PvP haptics?"] = ("重置 PvP 振动设置？", "PvPの振動設定をリセットしますか？"),
+        ["Restore the default haptics settings for PvP?"] = ("恢复 PvP 振动的默认设置？", "PvPの振動設定を初期値に戻しますか？"),
+        ["Available in PvE."] = ("仅在 PvE 中可用。", "PvEで利用できます。"),
+        ["Follows hostile NPC skills. Excludes basic attacks."] = ("跟随敌方 NPC 的技能音效，普攻除外。", "敵NPCのスキル効果音に連動します。通常攻撃は対象外です。"),
         ["Enable screen effect haptics"] = ("启用画面特效振动", "画面エフェクトの振動を有効にする"),
         ["Screen effect vibration strength"] = ("画面特效振动强度", "画面エフェクトの振動の強さ"),
-        ["Follows camera shake, blur and color-fringe effects. Filters known repeating motion. Pauses in PvP."] = ("跟随镜头震动、模糊和色差，自动过滤已知的循环晃动，PvP 时暂停。", "カメラの揺れ、ぼかし、色収差に連動し、特定の揺れの繰り返しを自動で抑えます。PvP中は停止します。"),
+        ["Follows camera shake, blur and color-fringe effects. Filters known repeating motion."] = ("跟随镜头震动、模糊和色差，自动过滤已知的循环晃动。", "カメラの揺れ、ぼかし、色収差に連動し、特定の揺れの繰り返しを自動で抑えます。"),
 #if BCEF_DIAGNOSTICS
         ["Screen effect detection unavailable: {0}"] = ("画面特效检测不可用：{0}", "画面エフェクトを検出できません：{0}"),
         ["Screen effect output unavailable: {0}"] = ("画面特效振动输出不可用：{0}", "画面エフェクトの振動を出力できません：{0}"),
@@ -214,7 +221,6 @@ internal sealed partial class UiText
 #if BCEF_DIAGNOSTICS
         ["Boss SFX rule: {0}; remembered regular enemies: {1}"] = ("Boss 音效规则：{0}；已记录小怪：{1}", "ボス効果音ルール：{0}、記録済みの通常の敵：{1}"),
         ["Enemy haptics: off"] = ("敌方振动：已关闭", "敵の振動：オフ"),
-        ["Enemy haptics: paused in PvP"] = ("敌方振动：PvP 中已暂停", "敵の振動：PvP中は停止"),
         ["Enemy haptics: paused in background"] = ("敌方振动：后台已暂停", "敵の振動：非アクティブのため停止"),
         ["Enemy haptics: waiting for sound detection"] = ("敌方振动：等待音效检测就绪", "敵の振動：音声の検出準備中"),
 #endif

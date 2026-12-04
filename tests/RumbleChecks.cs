@@ -38,6 +38,7 @@ internal static unsafe class RumbleChecks
         CheckLinearSfxOutput(check);
         CheckScreenCoexistence(check);
         CheckStrengthTest(check);
+        CheckProfileReset(check);
         var config = new Configuration();
         check(config.HapticsSnapshot().OutputMode == HapticOutputMode.Automatic && config.RumbleController == -1,
             "Existing configs must use automatic output and first connected controller");
@@ -114,6 +115,41 @@ internal static unsafe class RumbleChecks
         Publish(1); session.Tick(signal, settings, true, 7);
         session.Dispose();
         check(devices.Writes[^1].Motors == default && session.Slot == -1, "Unloading retained plugin motor output");
+    }
+
+    private static void CheckProfileReset(Action<bool, string> check)
+    {
+        var devices = new Devices(); devices.Connected[0] = true;
+        var native = new RumbleMotors(100, 200);
+        devices.ApplyGame(0, native);
+        using var session = new RumbleSession(devices, () => false);
+        var signal = new SfxLoudness();
+        signal.SetActive(true);
+        var ordinary = new HapticSettings(Enabled: true) { Profile = new() };
+        var pvp = ordinary with { Profile = new() };
+        session.Select(HapticOutputMode.XInput, 0, true, 1);
+        session.RequestStrengthTest(1);
+        session.Tick(signal, ordinary, true, 1);
+        check(devices.Plugin[0] != default, "The outgoing rumble test never began");
+
+        ordinary.Profile!.Retire();
+        session.ResetProfile();
+        signal.ObserveLevel(.4f, signal.Generation);
+        session.Tick(signal, pvp, true, 1.05);
+        check(session.Slot == 0 && devices.Plugin[0] == RumbleMotors.FromImpact(.2f),
+            "An old strength test masked fresh feedback on the same controller");
+
+        session.RequestConfirmation(1.1);
+        session.Tick(signal, pvp, true, 1.1);
+        pvp.Profile!.Retire();
+        session.ResetProfile();
+        var resumed = ordinary with { Profile = new() };
+        session.Tick(signal, resumed, true, 1.35);
+        check(session.Slot == 0 && devices.Plugin[0] == default && devices.Writes[^1].Motors == native,
+            "The outgoing confirmation or pulse crossed the profile switch");
+        session.RequestStrengthTest(1.4, separateChannels: true);
+        session.Tick(signal, resumed, true, 1.4);
+        check(devices.Plugin[0].Low > 0 && devices.Plugin[0].High == 0, "The new profile could not start its own rumble test");
     }
 
     private static void CheckScreenCoexistence(Action<bool, string> check)

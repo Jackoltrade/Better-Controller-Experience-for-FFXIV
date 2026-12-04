@@ -1443,6 +1443,17 @@ internal static class Program
         Assert(session.DeviceCount == 0 && errors == 1, "Failed output not closed");
         await session.TickAsync(LightingSettings.Default, 3, default);
         Assert(session.DeviceCount == 1 && session.WriteCount == 3, "Failed output did not recover");
+
+        var first = devices.Opened[^1];
+        devices.Paths = ["controller", "second"];
+        await session.TickAsync(LightingSettings.Default, 4, default);
+        var second = devices.Opened[^1];
+        var secondWrites = second.Reports.Count;
+        first.Fail = true;
+        await session.TickAsync(LightingSettings.Default with { Red = 1 }, 4.1, default);
+        Assert(first.Disposed && session.DeviceCount == 1 && errors == 2 &&
+            second.Reports.Count == secondWrites + 1 && !second.Disposed,
+            "Retiring one controller interrupted the next controller's output");
     }
 
     private static async Task CheckCancellation()

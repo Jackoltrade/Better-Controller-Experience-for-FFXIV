@@ -49,6 +49,7 @@ public sealed class LightingSession : IRumbleDevices, IDisposable
     private bool releasePending;
     private string? bluetoothPath;
     private RumbleMotors bluetoothMotors;
+    private HapticProfileSession? rumbleProfile;
     private bool bluetoothRequested;
     private int usbCount, bluetoothCount;
     private long bluetoothGeneration;
@@ -115,15 +116,15 @@ public sealed class LightingSession : IRumbleDevices, IDisposable
 
         Discover(settings.Enabled, bluetoothRequested, seconds);
 
-        var frame = LightingEffects.Render(settings, seconds, sfxLevel, limitBreak);
-        foreach (var path in open.Keys.ToArray())
+        if (open.Count == 0) return;
+        var desiredLighting = settings.Enabled ? LightingEffects.Render(settings, seconds, sfxLevel, limitBreak) : (LightingFrame?)null;
+        // The worker only removes failed handles during iteration. Dictionary removal preserves the enumerator.
+        foreach (var (path, device) in open)
         {
             cancellationToken.ThrowIfCancellationRequested();
             // Check again after discovery and before every write, including multi-controller setups.
             if (!isForeground()) { await ReleaseAsync(false, cancellationToken).ConfigureAwait(false); return; }
-            var bluetooth = open[path].ReportLength == DualSenseReport.BluetoothLength;
-            var desiredLighting = settings.Enabled ? frame : (LightingFrame?)null;
-            var motors = bluetooth && path == bluetoothPath ? bluetoothMotors : default;
+            var bluetooth = device.ReportLength == DualSenseReport.BluetoothLength;
             var previous = sent[path];
             try
             {
@@ -142,6 +143,7 @@ public sealed class LightingSession : IRumbleDevices, IDisposable
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { MarkUncertain(path); throw; }
             catch (Exception error) { Remove(path); Report(error); continue; }
             if (!isForeground()) { await ReleaseAsync(false, cancellationToken).ConfigureAwait(false); return; }
+            var motors = bluetooth && path == bluetoothPath && rumbleProfile?.Active != false ? bluetoothMotors : default;
             // Static light/rumble refresh also recovers another app's one-shot update.
             if (previous.Lighting == desiredLighting && previous.Motors == motors &&
                 (desiredLighting == null && motors == default || seconds - previous.Seconds < 1)) continue;
@@ -151,9 +153,10 @@ public sealed class LightingSession : IRumbleDevices, IDisposable
             try
             {
                 if ((desiredLighting.HasValue || motors != default) && !Reserve(path, desiredLighting.HasValue, motors != default)) continue;
-                var report = await WriteAsync(path, lights, vibration, cancellationToken).ConfigureAwait(false);
-                Acknowledge(path, desiredLighting == null && lights.HasValue, vibration.HasValue && motors == default);
-                if (path == bluetoothPath && vibration.HasValue)
+                var (report, submittedVibration) = await WriteAsync(path, lights, vibration, cancellationToken).ConfigureAwait(false);
+                motors = submittedVibration.GetValueOrDefault();
+                Acknowledge(path, desiredLighting == null && lights.HasValue, submittedVibration.HasValue && motors == default);
+                if (path == bluetoothPath && submittedVibration.HasValue)
                 {
                     Volatile.Write(ref bluetoothCommand, (motors.Low >> 8) | (motors.High >> 8 << 8));
                     if (motors != default && seconds >= testStarted && seconds <= testUntil)
@@ -179,7 +182,6 @@ public sealed class LightingSession : IRumbleDevices, IDisposable
                 previous.Lighting = desiredLighting;
                 previous.Motors = motors;
                 previous.Seconds = seconds;
-                sent[path] = previous;
                 Interlocked.Increment(ref writeCount);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -202,6 +204,13 @@ public sealed class LightingSession : IRumbleDevices, IDisposable
         catch (Exception error) { Report(error); } // A failed snapshot proves no device disconnected.
     }
 
+    internal void SetRumbleProfile(HapticProfileSession? profile)
+    {
+        rumbleProfile = profile;
+        bluetoothMotors = default;
+        testStarted = testUntil = double.NegativeInfinity;
+    }
+
     public bool IsConnected(int slot) => slot == 0 && bluetoothPath != null && isForeground();
     public bool SetVibration(int slot, RumbleMotors motors) => SetVibration(slot, motors, default);
     public bool SetVibration(int slot, RumbleMotors motors, RumbleMotors screen)
@@ -215,7 +224,8 @@ public sealed class LightingSession : IRumbleDevices, IDisposable
     private void Scan()
     {
         var paths = new HashSet<string>(devices.GetPaths(), StringComparer.OrdinalIgnoreCase);
-        foreach (var path in open.Keys.Where(path => !paths.Contains(path)).ToArray()) Remove(path);
+        foreach (var path in open.Keys)
+            if (!paths.Contains(path)) Remove(path);
         foreach (var path in paths)
         {
             if (open.ContainsKey(path)) continue;
@@ -305,15 +315,24 @@ public sealed class LightingSession : IRumbleDevices, IDisposable
         if (!ownership.Lighting && !ownership.Motors) owned.Remove(path);
     }
 
-    private async ValueTask<byte[]> WriteAsync(string path, LightingFrame? lights, RumbleMotors? motors, CancellationToken cancellationToken)
+    private async ValueTask<(byte[] Report, RumbleMotors? Motors)> WriteAsync(
+        string path, LightingFrame? lights, RumbleMotors? motors, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var device = open[path];
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(500);
-        var report = DualSenseReport.Create(device.ReportLength, lights, motors, sent[path].Sequence++, device.ImprovedRumble);
+        var length = device.ReportLength;
+        var sequence = sent[path].Sequence++;
+        var improved = device.ImprovedRumble;
+        var report = DualSenseReport.Create(length, lights, motors, sequence, improved);
+        if (motors.GetValueOrDefault() != default && rumbleProfile?.Active == false)
+        {
+            motors = default(RumbleMotors);
+            report = DualSenseReport.Create(length, lights, motors, sequence, improved);
+        }
         await device.WriteAsync(report, deadline.Token).ConfigureAwait(false);
-        return report;
+        return (report, motors);
     }
 
     private async Task ClearAsync(string path, Ownership ownership, CancellationToken cancellationToken)

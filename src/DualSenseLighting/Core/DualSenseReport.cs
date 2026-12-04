@@ -92,18 +92,25 @@ public static class DualSenseReport
         return report;
     }
 
-    // IEEE CRC-32, seeded with the HID output transaction byte 0xA2.
+    private static readonly uint[] crc32 = CreateChecksumTable();
+
+    private static uint[] CreateChecksumTable()
+    {
+        var table = new uint[256];
+        for (var index = 0; index < table.Length; index++)
+        {
+            var crc = (uint)index;
+            for (var bit = 0; bit < 8; bit++) crc = (crc >> 1) ^ (0xEDB88320u & (uint)-(int)(crc & 1));
+            table[index] = crc;
+        }
+        return table;
+    }
+
+    // IEEE CRC-32 with the HID transaction byte prefixed to the report payload.
     private static uint Checksum(ReadOnlySpan<byte> report, byte seed = 0xA2)
     {
-        uint crc = uint.MaxValue;
-        static uint Byte(uint crc, byte value)
-        {
-            crc ^= value;
-            for (var bit = 0; bit < 8; bit++) crc = (crc >> 1) ^ (0xEDB88320u & (uint)-(int)(crc & 1));
-            return crc;
-        }
-        crc = Byte(crc, seed);
-        foreach (var value in report[..^4]) crc = Byte(crc, value);
+        var crc = (uint.MaxValue >> 8) ^ crc32[(byte)(uint.MaxValue ^ seed)];
+        foreach (var value in report[..^4]) crc = (crc >> 8) ^ crc32[(byte)(crc ^ value)];
         return ~crc;
     }
 
